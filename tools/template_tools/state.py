@@ -307,7 +307,12 @@ def _verify_provenance_file(
         safe_path = ensure_within(manifest.repository_root, path)
     except PathSafetyError:
         raise _invalid(f"{label} provenance path is unsafe") from None
-    if _sha256(_read_bytes(safe_path, label)) != expected:
+    payload = (
+        manifest.source_authority.read(safe_path, label=label).data
+        if manifest.source_authority is not None
+        else _read_bytes(safe_path, label)
+    )
+    if _sha256(payload) != expected:
         raise _invalid(f"{label} provenance drift detected")
     return expected
 

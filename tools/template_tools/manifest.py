@@ -14,7 +14,7 @@ from typing import cast
 from template_tools.errors import ManifestError, PathSafetyError
 from template_tools.models import LayerSpec, PackSpec, ProfileSpec, TemplateManifest
 from template_tools.paths import ensure_within
-from template_tools.safeio import SafeReadError, read_regular_file
+from template_tools.safeio import AuthorityReader, SafeReadError, read_regular_file
 
 _TOP_LEVEL_KEYS = frozenset(
     {
@@ -90,7 +90,14 @@ def _is_link_or_reparse(metadata: os.stat_result) -> bool:
     return stat.S_ISLNK(metadata.st_mode) or bool(attributes & 0x0400)
 
 
-def _read_regular(root: Path, path: Path, label: str) -> bytes:
+def _read_regular(
+    root: Path,
+    path: Path,
+    label: str,
+    authority: AuthorityReader | None = None,
+) -> bytes:
+    if authority is not None:
+        return authority.read(path, label=label).data
     try:
         return read_regular_file(root, path, label=label).data
     except SafeReadError as error:
@@ -265,7 +272,7 @@ def _parse_defaults(
     return default_packs, default_license
 
 
-def load_manifest(path: Path) -> TemplateManifest:
+def load_manifest(path: Path, *, authority: AuthorityReader | None = None) -> TemplateManifest:
     """Load one strict JSON-compatible YAML manifest without a YAML runtime."""
     try:
         path.parent.lstat()
@@ -273,7 +280,12 @@ def load_manifest(path: Path) -> TemplateManifest:
         raise _invalid(f"cannot read manifest: {path.name}") from None
     try:
         manifest_path = ensure_within(path.parent, path)
-        raw_bytes = _read_regular(manifest_path.parent, manifest_path, f"manifest {path.name}")
+        raw_bytes = _read_regular(
+            manifest_path.parent,
+            manifest_path,
+            f"manifest {path.name}",
+            authority,
+        )
         raw = json.loads(raw_bytes, object_pairs_hook=_reject_duplicate_exact_keys)
     except PathSafetyError:
         raise _invalid("manifest path contains a link or reparse point") from None
@@ -316,7 +328,12 @@ def load_manifest(path: Path) -> TemplateManifest:
     action_lock = _reference_path(
         repository_root, manifest["action_lock"], "action_lock", directory=False
     )
-    action_lock_bytes = _read_regular(repository_root, action_lock, "action lock")
+    action_lock_bytes = _read_regular(
+        repository_root,
+        action_lock,
+        "action lock",
+        authority,
+    )
 
     return TemplateManifest(
         path=manifest_path,
@@ -334,4 +351,5 @@ def load_manifest(path: Path) -> TemplateManifest:
         action_lock=action_lock,
         manifest_sha256=hashlib.sha256(raw_bytes).hexdigest(),
         action_lock_sha256=hashlib.sha256(action_lock_bytes).hexdigest(),
+        source_authority=authority,
     )

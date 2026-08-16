@@ -1,6 +1,29 @@
 """Canonical deterministic repository-generator command line."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
+
+import sys
+
+
+def _lexical_search_key(value: str) -> str:
+    return value.replace("\\", "/").rstrip("/").casefold()
+
+
+_module_path = __file__.replace("\\", "/")
+_tools_search_path = _module_path.rsplit("/", maxsplit=2)[0]
+_repository_search_path = _tools_search_path.rsplit("/", maxsplit=1)[0]
+sys.path[:] = [
+    item
+    for item in sys.path
+    if item
+    and _lexical_search_key(item)
+    not in {
+        _lexical_search_key(_tools_search_path),
+        _lexical_search_key(_repository_search_path),
+    }
+]
 
 import argparse
 import hashlib
@@ -8,7 +31,6 @@ import os
 import re
 import stat
 import subprocess
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +43,7 @@ from template_tools.manifest import load_manifest
 from template_tools.models import GenerationRequest, TemplateManifest
 from template_tools.paths import ensure_safe_target, iter_regular_files
 from template_tools.render import RenderPlan, attach_planned_files, materialize, plan_render
-from template_tools.safeio import SafeReadError, read_regular_file
+from template_tools.safeio import AuthorityRead, SafeReadError, read_regular_file
 from template_tools.state import attach_state, build_state, parse_state
 
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -39,8 +61,28 @@ class _AuthorityEntry:
 
 @dataclass(frozen=True)
 class _SourceAuthoritySnapshot:
+    repository_root: Path
     commit: str
     entries: tuple[_AuthorityEntry, ...]
+
+    def read(self, path: Path, *, label: str) -> AuthorityRead:
+        relative = _relative_authority_path(self.repository_root, path)
+        entry = next((item for item in self.entries if item.path == relative), None)
+        if entry is None:
+            raise StateError("template source consumption is outside the initial authority")
+        try:
+            source = read_regular_file(self.repository_root, path, label=label)
+        except SafeReadError:
+            raise StateError("template authority cannot be read safely") from None
+        if (
+            _git_blob_oid(source.data) != entry.oid
+            or hashlib.sha256(source.data).hexdigest() != entry.sha256
+        ):
+            raise StateError("template source consumption does not match initial authority")
+        git_mode = 0o755 if entry.mode == "100755" else 0o644
+        if os.name != "nt" and stat.S_IMODE(source.metadata.st_mode) != git_mode:
+            raise StateError("template source mode does not match initial authority")
+        return AuthorityRead(data=source.data, git_mode=git_mode)
 
 
 class _GeneratorParser(argparse.ArgumentParser):
@@ -258,18 +300,16 @@ def _relative_authority_path(repository_root: Path, path: Path) -> str:
 
 
 def _authority_spec(
-    repository_root: Path, manifest: TemplateManifest
+    repository_root: Path,
+    action_lock: Path,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[Path, ...], tuple[Path, ...]]:
     exact_paths = {
-        manifest.path,
-        manifest.action_lock,
-        repository_root / "blueprint" / "licenses" / "digests.json",
-        *manifest.licenses.values(),
+        repository_root / "template.yaml",
+        action_lock,
     }
     directory_paths = {
         repository_root / "blueprint",
-        *(layer.path for profile in manifest.profiles.values() for layer in profile.layers),
-        *(layer.path for pack in manifest.packs.values() for layer in pack.layers),
+        repository_root / "tools",
     }
     exact = tuple(sorted(_relative_authority_path(repository_root, path) for path in exact_paths))
     directories = tuple(
@@ -378,6 +418,17 @@ def _working_authority(
         raise StateError("template authority working tree is unsafe") from None
     for candidate in candidates:
         path = _relative_authority_path(repository_root, candidate)
+        relative = Path(path)
+        if (
+            relative.parent.name == "__pycache__"
+            and relative.suffix.casefold() in {".pyc", ".pyo"}
+            and (
+                repository_root
+                / relative.parent.parent
+                / f"{relative.name.split('.', maxsplit=1)[0]}.py"
+            ).is_file()
+        ):
+            continue
         prior = casefold_paths.get(path.casefold())
         if prior is not None and prior != path:
             raise StateError("template authority contains a path collision")
@@ -397,11 +448,13 @@ def _git_blob_oid(payload: bytes) -> str:
 
 
 def _capture_source_authority(
-    repository_root: Path, manifest: TemplateManifest
+    repository_root: Path, action_lock: Path
 ) -> _SourceAuthoritySnapshot:
     _verify_local_git_repository(repository_root)
     commit = _head_commit(repository_root)
-    exact, directories, exact_paths, directory_paths = _authority_spec(repository_root, manifest)
+    exact, directories, exact_paths, directory_paths = _authority_spec(
+        repository_root, action_lock
+    )
     head = _head_authority(repository_root, commit, exact, directories)
     index = _index_authority(repository_root, exact, directories)
     working = _working_authority(repository_root, exact_paths, directory_paths)
@@ -431,16 +484,13 @@ def _capture_source_authority(
             )
         )
 
-    entry_by_path = {entry.path: entry for entry in entries}
-    manifest_path = _relative_authority_path(repository_root, manifest.path)
-    action_lock_path = _relative_authority_path(repository_root, manifest.action_lock)
-    if entry_by_path[manifest_path].sha256 != manifest.manifest_sha256:
-        raise StateError("loaded manifest does not match template authority")
-    if entry_by_path[action_lock_path].sha256 != manifest.action_lock_sha256:
-        raise StateError("loaded action lock does not match template authority")
     if _head_commit(repository_root) != commit:
         raise StateError("template source commit changed during inspection")
-    return _SourceAuthoritySnapshot(commit=commit, entries=tuple(entries))
+    return _SourceAuthoritySnapshot(
+        repository_root=repository_root,
+        commit=commit,
+        entries=tuple(entries),
+    )
 
 
 def _generation_request(
@@ -527,31 +577,40 @@ def generator_main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(2)
     repository_root = _repository_root()
     try:
-        manifest = load_manifest(repository_root / "template.yaml")
+        initial_manifest = load_manifest(repository_root / "template.yaml")
     except ManifestError as error:
         if json_output:
             write_canonical_json(error_result(10, ManifestError.code))
         print(error, file=sys.stderr)
         return 10
 
-    parser = _parser(manifest, json_output=json_output)
+    parser = _parser(initial_manifest, json_output=json_output)
     try:
         arguments = parser.parse_args(raw_arguments)
-        request = _generation_request(parser, manifest, arguments)
+        initial_request = _generation_request(parser, initial_manifest, arguments)
     except SystemExit as error:
         if error.code != 0 and json_output:
             write_canonical_json(error_result(2, "CLI_USAGE"))
         raise
     try:
         safe_target = _safe_initial_target(repository_root, arguments.target)
-        source_authority = _capture_source_authority(repository_root, manifest)
+        source_authority = _capture_source_authority(
+            repository_root, initial_manifest.action_lock
+        )
+        manifest = load_manifest(
+            repository_root / "template.yaml",
+            authority=source_authority,
+        )
+        request = _generation_request(parser, manifest, arguments)
+        if manifest != initial_manifest or request != initial_request:
+            raise StateError("template authority changed before planning")
         plan = _build_plan(
             manifest,
             request,
             repository_root,
             template_source_commit=source_authority.commit,
         )
-        if _capture_source_authority(repository_root, manifest) != source_authority:
+        if _capture_source_authority(repository_root, manifest.action_lock) != source_authority:
             raise StateError("template authority changed during planning")
         status = "planned" if arguments.dry_run else "generated"
         if not arguments.dry_run:
@@ -563,6 +622,11 @@ def generator_main(argv: Sequence[str] | None = None) -> int:
             write_canonical_json(error_result(11, PathSafetyError.code))
         print(error, file=sys.stderr)
         return 11
+    except ManifestError as error:
+        if json_output:
+            write_canonical_json(error_result(10, ManifestError.code))
+        print(error, file=sys.stderr)
+        return 10
     except RenderError as error:
         if json_output:
             write_canonical_json(error_result(12, RenderError.code))

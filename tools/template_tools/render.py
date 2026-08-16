@@ -236,7 +236,12 @@ def _render_path(relative: str, tokens: Mapping[bytes, bytes]) -> PurePosixPath:
         raise _invalid("rendered output path is invalid") from error
 
 
-def _read_source(root: Path, source: Path) -> tuple[bytes, int]:
+def _read_source(
+    manifest: TemplateManifest, root: Path, source: Path
+) -> tuple[bytes, int]:
+    if manifest.source_authority is not None:
+        result = manifest.source_authority.read(source, label="source")
+        return result.data, result.git_mode
     try:
         result = read_regular_file(root, source, label="source")
     except SafeReadError as error:
@@ -355,9 +360,9 @@ def plan_render(
                     raise _invalid(f"duplicate output in layer {layer_name}: {output}")
                 if output not in overrides.get(layer_name, frozenset()):
                     raise _invalid(f"undeclared collision in layer {layer_name}: {output}")
-            raw, source_mode = _read_source(root, source)
+            raw, source_mode = _read_source(manifest, root, source)
             binary, rendered = _render_content(raw, output_path, tokens)
-            mode = 0o755 if source_mode & 0o111 else 0o644
+            mode = 0o755 if source_mode == 0o755 else 0o644
             digest = hashlib.sha256(rendered).hexdigest()
             planned[output] = PlannedFile(
                 output_path=output_path,

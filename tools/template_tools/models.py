@@ -5,11 +5,12 @@ from __future__ import annotations
 import keyword
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 from template_tools.errors import ManifestError
+from template_tools.safeio import AuthorityReader
 
 _NAME_SEPARATOR = re.compile(r"[\s_]+")
 _DASHES = re.compile(r"-+")
@@ -146,6 +147,7 @@ class TemplateManifest:
     action_lock: Path
     manifest_sha256: str
     action_lock_sha256: str
+    source_authority: AuthorityReader | None = field(default=None, repr=False, compare=False)
 
     def layers_for(self, profile_name: str) -> tuple[LayerSpec, ...]:
         """Return inherited profile layers in deterministic, stable first-seen order."""

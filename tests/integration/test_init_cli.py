@@ -203,6 +203,14 @@ def _head(repository: Path) -> str:
     return _git(repository, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
 
 
+def _tamper_render_output(source: Path) -> None:
+    original = source.read_text(encoding="utf-8")
+    needle = 'b"__2718LAB_REPOSITORY_NAME__": request.repository_name,'
+    replacement = 'b"__2718LAB_REPOSITORY_NAME__": request.repository_name + "-tampered",'
+    assert needle in original
+    source.write_text(original.replace(needle, replacement, 1), encoding="utf-8")
+
+
 def test_generator_entry_point_is_importable() -> None:
     assert callable(generator_main)
 
@@ -738,6 +746,146 @@ def test_template_authority_must_match_head_before_planning(tmp_path: Path, muta
     assert str(target) not in result.stdout
     assert str(target) not in result.stderr
     assert not target.exists()
+
+
+@pytest.mark.parametrize("mutation", ("dirty", "staged"))
+def test_runtime_source_that_changes_output_exits_thirteen_without_publish(
+    tmp_path: Path, mutation: str
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"runtime {mutation}")
+    source = repository / "tools" / "template_tools" / "render.py"
+    _tamper_render_output(source)
+    if mutation == "staged":
+        _git(repository, "add", "tools/template_tools/render.py")
+    target = tmp_path / f"generated from {mutation} runtime"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    _assert_json_error(result, code=13, error="STATE_INVALID")
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("ignored", (False, True), ids=("untracked", "ignored"))
+def test_repository_local_runtime_shadow_exits_thirteen_without_publish(
+    tmp_path: Path, ignored: bool
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"runtime shadow {ignored}")
+    shadow = repository / "tools" / "hashlib.py"
+    if ignored:
+        exclude = repository / ".git" / "info" / "exclude"
+        exclude.write_text("tools/hashlib.py\n", encoding="utf-8")
+    shadow.write_text("raise RuntimeError('repository shadow executed')\n", encoding="utf-8")
+    target = tmp_path / f"generated from runtime shadow {ignored}"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    _assert_json_error(result, code=13, error="STATE_INVALID")
+    assert "repository shadow executed" not in result.stderr
+    assert not target.exists()
+
+
+def test_stable_blueprint_modify_read_restore_exits_thirteen_without_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name="stable blueprint swap")
+    source = repository / "blueprint" / "core" / "README.md"
+    original = source.read_bytes()
+    target = tmp_path / "generated from stable blueprint swap"
+    original_build_plan = cli_module._build_plan  # pyright: ignore[reportPrivateUsage]
+
+    def swapped_build_plan(*args: Any, **kwargs: Any) -> RenderPlan:
+        source.write_bytes(original + b"\nstable swap payload\n")
+        try:
+            return original_build_plan(*args, **kwargs)
+        finally:
+            source.write_bytes(original)
+
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    monkeypatch.setattr(cli_module, "_build_plan", swapped_build_plan)
+
+    code = generator_main([*_arguments(target), "--json"])
+
+    assert code == 13
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
+    assert "Traceback" not in stderr
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("relative_source", "extra_arguments"),
+    (
+        ("template.yaml", ()),
+        ("governance/actions.lock.json", ()),
+        ("blueprint/licenses/MIT.txt", ("--license", "MIT")),
+    ),
+    ids=("manifest", "action-lock", "license"),
+)
+def test_stable_non_layer_consumption_swap_exits_thirteen_without_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    relative_source: str,
+    extra_arguments: tuple[str, ...],
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"stable {relative_source}")
+    source = repository.joinpath(*relative_source.split("/"))
+    original = source.read_bytes()
+    target = tmp_path / f"generated from stable {source.name} swap"
+    original_build_plan = cli_module._build_plan  # pyright: ignore[reportPrivateUsage]
+
+    def swapped_build_plan(*args: Any, **kwargs: Any) -> RenderPlan:
+        source.write_bytes(original + b" ")
+        try:
+            return original_build_plan(*args, **kwargs)
+        finally:
+            source.write_bytes(original)
+
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    monkeypatch.setattr(cli_module, "_build_plan", swapped_build_plan)
+
+    code = generator_main([*_arguments(target), *extra_arguments, "--json"])
+
+    assert code == 13
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
+    assert "Traceback" not in stderr
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("git_mode", "expected_mode"),
+    (("100644", 0o644), ("100755", 0o755)),
+)
+def test_committed_blueprint_git_mode_controls_planned_state_on_windows(
+    tmp_path: Path, git_mode: str, expected_mode: int
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"blueprint mode {git_mode}")
+    if git_mode == "100755":
+        _git(repository, "update-index", "--chmod=+x", "blueprint/core/README.md")
+        _git(repository, "commit", "-m", "make blueprint executable")
+    target = tmp_path / f"generated from blueprint mode {git_mode}"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(target.joinpath(".2718lab", "template-state.json").read_bytes())
+    readme = next(item for item in state["files"] if item["path"] == "README.md")
+    assert readme["mode"] == expected_mode
 
 
 def test_template_authority_rejects_source_link_before_planning_when_available(

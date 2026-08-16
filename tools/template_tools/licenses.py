@@ -45,9 +45,11 @@ def _exact_keys(value: Mapping[str, object], expected: frozenset[str], label: st
         raise _invalid(f"{label} is missing keys: {', '.join(missing)}")
 
 
-def _read_bytes(root: Path, path: Path, label: str) -> bytes:
+def _read_bytes(manifest: TemplateManifest, path: Path, label: str) -> bytes:
+    if manifest.source_authority is not None:
+        return manifest.source_authority.read(path, label=label).data
     try:
-        return read_regular_file(root, path, label=label).data
+        return read_regular_file(manifest.repository_root, path, label=label).data
     except SafeReadError as error:
         raise _invalid(str(error)) from None
 
@@ -142,7 +144,7 @@ def verify_license_catalog(
         else manifest.repository_root / "blueprint" / "licenses" / "digests.json"
     )
     path = _safe_candidate(manifest.repository_root, path, "license catalog")
-    raw_bytes = _read_bytes(manifest.repository_root, path, "license catalog")
+    raw_bytes = _read_bytes(manifest, path, "license catalog")
     _canonical_text(raw_bytes, "license catalog")
     try:
         raw = json.loads(raw_bytes)
@@ -192,7 +194,7 @@ def verify_license_catalog(
         )
         if configured_path != canonical_path:
             raise _invalid(f"canonical license path mismatch for {spdx_id}")
-        payload = _read_bytes(manifest.repository_root, expected_path, f"license {spdx_id}")
+        payload = _read_bytes(manifest, expected_path, f"license {spdx_id}")
         _canonical_text(payload, f"license {spdx_id}")
         if hashlib.sha256(payload).hexdigest() != digest:
             raise _invalid(f"license digest mismatch for {spdx_id}")

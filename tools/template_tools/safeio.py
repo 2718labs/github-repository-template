@@ -6,6 +6,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 
 class SafeReadError(RuntimeError):
@@ -18,6 +19,22 @@ class SafeRead:
 
     data: bytes
     metadata: os.stat_result
+
+
+@dataclass(frozen=True)
+class AuthorityRead:
+    """Bytes plus the canonical Git mode proven by a source authority."""
+
+    data: bytes
+    git_mode: int
+
+
+class AuthorityReader(Protocol):
+    """Structural interface used by manifest, renderer, license, and state consumers."""
+
+    def read(self, path: Path, *, label: str) -> AuthorityRead:
+        """Read one live source and prove its bytes against the initial authority."""
+        ...
 
 
 def _failure(label: str, reason: str) -> SafeReadError:
