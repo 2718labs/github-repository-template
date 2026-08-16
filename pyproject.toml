@@ -35,3 +35,4 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 include = ["tools", "tests"]
+extraPaths = ["tools"]

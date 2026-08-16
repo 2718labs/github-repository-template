@@ -1,4 +1,4 @@
-from template_tools import main  # pyright: ignore[reportMissingTypeStubs]
+from template_tools import main
 
 if __name__ == "__main__":
     raise SystemExit(main())
