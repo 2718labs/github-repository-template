@@ -1,0 +1,156 @@
+"""Contract tests for strict JSON-compatible template manifests."""
+
+import json
+from pathlib import Path
+from typing import cast
+
+import pytest
+from template_tools.errors import ManifestError
+from template_tools.manifest import load_manifest
+from template_tools.models import GenerationRequest
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "manifest" / "minimal.json"
+
+
+def write_manifest(tmp_path: Path, payload: dict[str, object] | None = None) -> Path:
+    """Write the exact fixture shape alongside every file it declares."""
+    manifest_payload = (
+        json.loads(FIXTURE.read_text(encoding="utf-8")) if payload is None else payload
+    )
+    for relative in (
+        "blueprint/profiles/python",
+        "blueprint/profiles/web",
+        "blueprint/profiles/node",
+        "blueprint/packs/automation-max",
+        "blueprint/packs/fun",
+    ):
+        (tmp_path / relative).mkdir(parents=True, exist_ok=True)
+    for relative in (
+        "blueprint/licenses/AGPL-3.0-only.txt",
+        "blueprint/licenses/MIT.txt",
+        "blueprint/licenses/Apache-2.0.txt",
+        "governance/actions.lock.json",
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture\n", encoding="utf-8")
+    manifest_path = tmp_path / "template.yaml"
+    manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+    return manifest_path
+
+
+def assert_invalid(path: Path) -> None:
+    with pytest.raises(ManifestError, match=r"^MANIFEST_INVALID:"):
+        load_manifest(path)
+
+
+def test_loads_valid_manifest_and_preserves_inherited_layer_order(tmp_path: Path) -> None:
+    manifest = load_manifest(write_manifest(tmp_path))
+
+    assert manifest.schema_version == 1
+    layers = tuple(
+        layer.path.relative_to(tmp_path).as_posix() for layer in manifest.layers_for("web")
+    )
+    assert layers == (
+        "blueprint/profiles/node",
+        "blueprint/profiles/web",
+    )
+
+
+def test_rejects_unknown_top_level_key(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["surprise"] = True
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_rejects_unknown_profile_key(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["profiles"]["python"]["surprise"] = True
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_rejects_profile_inheritance_cycle(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["profiles"]["node"]["extends"] = ["web"]
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_rejects_missing_layer_directory(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["profiles"]["python"]["layers"] = ["blueprint/profiles/missing"]
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_rejects_non_json_syntax(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "template.yaml"
+    manifest_path.write_text("profiles: {}\n", encoding="utf-8")
+
+    assert_invalid(manifest_path)
+
+
+def test_rejects_bool_as_schema_version(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["schema_version"] = True
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_rejects_casefold_duplicate_profile_names(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["profiles"]["Python"] = {"layers": ["blueprint/profiles/python"], "extends": []}
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_rejects_path_outside_manifest_root(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["licenses"]["MIT"] = "../MIT.txt"
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+@pytest.mark.parametrize("missing", ("license", "action_lock"))
+def test_rejects_missing_declared_file(tmp_path: Path, missing: str) -> None:
+    manifest_path = write_manifest(tmp_path)
+    target = (
+        tmp_path / "blueprint/licenses/MIT.txt"
+        if missing == "license"
+        else tmp_path / "governance/actions.lock.json"
+    )
+    target.unlink()
+
+    assert_invalid(manifest_path)
+
+
+def test_generation_request_normalizes_generation_inputs() -> None:
+    request = GenerationRequest(
+        profile=" Python ",
+        repository_name=" Example_Project ",
+        package_import=" Example-Package ",
+        display_name="  Example   Project ",
+        license=" MIT ",
+        packs=("Fun", "automation-max"),
+    )
+
+    assert request.profile == "python"
+    assert request.repository_name == "example-project"
+    assert request.package_import == "example_package"
+    assert request.display_name == "Example Project"
+    assert request.license == "MIT"
+    assert request.packs == ("fun", "automation-max")
+
+
+def test_generation_request_rejects_non_string_profile() -> None:
+    with pytest.raises(ValueError, match="profile"):
+        GenerationRequest(profile=cast(str, 1), repository_name="example-project")
+
+
+def test_rejects_casefold_duplicate_default_packs(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["defaults"]["packs"] = ["fun", "fun"]
+
+    assert_invalid(write_manifest(tmp_path, payload))

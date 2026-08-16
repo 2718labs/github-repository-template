@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "token_prefix": "__2718LAB_",
+  "token_suffix": "__",
+  "profiles": {
+    "python": {"layers": ["blueprint/profiles/python"], "extends": []},
+    "astrbot": {"layers": ["blueprint/profiles/astrbot"], "extends": ["python"]},
+    "node": {"layers": ["blueprint/profiles/node"], "extends": []},
+    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"]}
+  },
+  "packs": {
+    "automation-max": {"layers": ["blueprint/packs/automation-max"]},
+    "fun": {"layers": ["blueprint/packs/fun"]}
+  },
+  "licenses": {
+    "AGPL-3.0-only": "blueprint/licenses/AGPL-3.0-only.txt",
+    "MIT": "blueprint/licenses/MIT.txt",
+    "Apache-2.0": "blueprint/licenses/Apache-2.0.txt"
+  },
+  "defaults": {"packs": ["automation-max", "fun"], "license": "AGPL-3.0-only"},
+  "allowed_overrides": {},
+  "removals": {},
+  "action_lock": "governance/actions.lock.json"
+}
