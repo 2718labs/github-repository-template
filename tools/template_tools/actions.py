@@ -44,7 +44,7 @@ REVIEWED_RELEASE_TAGS: Mapping[str, str] = MappingProxyType(
         "github/codeql-action": "v4.37.7",
         "googleapis/release-please-action": "v5.0.0",
         "pnpm/action-setup": "v6.0.10",
-        "step-security/harden-runner": "v2.20.0",
+        "step-security/harden-runner": "v2.21.0",
     }
 )
 
@@ -61,6 +61,8 @@ _PLAN_ENTRY_KEYS = frozenset(
         "resolved_commit",
         "previous_tag",
         "previous_commit",
+        "previous_tag_kind",
+        "previous_tag_object",
         "tag_kind",
         "tag_object",
         "upstream_url",
@@ -250,8 +252,20 @@ def parse_action_lock(
             upstream_url=entry["upstream_url"],
         )
     result: Mapping[str, ActionResolution] = MappingProxyType(parsed)
-    if require_complete and raw != canonical_json_bytes(action_lock_payload(result)):
-        raise ActionLockError("complete action lock bytes must be canonical")
+    canonical_entries: dict[str, object] = {}
+    for repository in sorted(result):
+        action = result[repository]
+        canonical_entries[repository] = {
+            "commit": action.commit,
+            "repository": action.repository,
+            "tag": action.tag,
+            "tag_kind": action.tag_kind,
+            "tag_object": action.tag_object,
+            "upstream_url": action.upstream_url,
+        }
+    canonical = canonical_json_bytes({"actions": canonical_entries, "schema_version": 1})
+    if raw != canonical:
+        raise ActionLockError("action lock bytes must be canonical")
     return result
 
 
@@ -430,15 +444,22 @@ def build_plan(
         previous = current.get(repository)
         previous_tag = previous.tag if previous is not None else None
         previous_commit = previous.commit if previous is not None else None
+        previous_tag_kind = previous.tag_kind if previous is not None else None
+        previous_tag_object = previous.tag_object if previous is not None else None
         if (
             previous is not None
             and previous.tag == validated.tag
-            and previous.commit != validated.commit
+            and (
+                previous.commit != validated.commit
+                or previous.tag_object != validated.tag_object
+            )
         ):
             moved_tags.append(repository)
         actions[repository] = {
             "previous_commit": previous_commit,
             "previous_tag": previous_tag,
+            "previous_tag_kind": previous_tag_kind,
+            "previous_tag_object": previous_tag_object,
             "repository": repository,
             "requested_tag": validated.tag,
             "resolved_commit": validated.commit,
@@ -476,6 +497,20 @@ def validate_plan(payload: Mapping[str, object]) -> Mapping[str, ActionResolutio
         _exact_keys(entry, _PLAN_ENTRY_KEYS, f"plan.actions.{repository}")
         previous_tag_value = entry["previous_tag"]
         previous_commit_value = entry["previous_commit"]
+        previous_tag_kind_value = entry["previous_tag_kind"]
+        previous_tag_object_value = entry["previous_tag_object"]
+        previous_values = (
+            previous_tag_value,
+            previous_commit_value,
+            previous_tag_kind_value,
+            previous_tag_object_value,
+        )
+        if any(value is None for value in previous_values) and not all(
+            value is None for value in previous_values
+        ):
+            raise ActionLockError(
+                f"plan.actions.{repository} previous tag identity must be wholly present or null"
+            )
         if previous_tag_value is not None:
             previous_tag = _release_tag(
                 previous_tag_value, f"plan.actions.{repository}.previous_tag"
@@ -488,6 +523,32 @@ def validate_plan(payload: Mapping[str, object]) -> Mapping[str, ActionResolutio
             )
         else:
             previous_commit = None
+        if previous_tag_kind_value is not None:
+            previous_tag_kind = _string(
+                previous_tag_kind_value,
+                f"plan.actions.{repository}.previous_tag_kind",
+            )
+            if previous_tag_kind not in {"annotated", "lightweight"}:
+                raise ActionLockError(
+                    f"plan.actions.{repository}.previous_tag_kind must be annotated or lightweight"
+                )
+        else:
+            previous_tag_kind = None
+        if previous_tag_object_value is not None:
+            previous_tag_object = _sha(
+                previous_tag_object_value,
+                f"plan.actions.{repository}.previous_tag_object",
+            )
+        else:
+            previous_tag_object = None
+        if previous_tag_kind == "lightweight" and previous_tag_object != previous_commit:
+            raise ActionLockError(
+                f"plan.actions.{repository} previous lightweight tag object must equal commit"
+            )
+        if previous_tag_kind == "annotated" and previous_tag_object == previous_commit:
+            raise ActionLockError(
+                f"plan.actions.{repository} previous annotated tag object must be dereferenced"
+            )
         resolution = _validate_resolution_fields(
             repository,
             repository=entry["repository"],
@@ -500,7 +561,10 @@ def validate_plan(payload: Mapping[str, object]) -> Mapping[str, ActionResolutio
         if (
             previous_tag == resolution.tag
             and previous_commit is not None
-            and previous_commit != resolution.commit
+            and (
+                previous_commit != resolution.commit
+                or previous_tag_object != resolution.tag_object
+            )
         ):
             expected_moved.append(repository)
         proposed[repository] = resolution

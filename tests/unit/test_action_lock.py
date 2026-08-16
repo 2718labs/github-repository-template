@@ -10,6 +10,7 @@ from typing import cast
 import pytest
 from template_tools.actions import (
     APPROVED_ACTIONS,
+    REVIEWED_RELEASE_TAGS,
     ActionLockError,
     ActionResolution,
     build_plan,
@@ -246,3 +247,44 @@ def test_build_plan_is_sorted_hash_stable_and_detects_tag_drift(tmp_path: Path) 
     assert plan_sha256(first) == plan_sha256(second)
     assert canonical_json_bytes(first).endswith(b"\n")
     assert b"\\" not in canonical_json_bytes(first)
+
+
+def test_build_plan_treats_annotated_tag_object_drift_as_a_tag_move(tmp_path: Path) -> None:
+    payload = complete_payload()
+    actions = cast(dict[str, object], payload["actions"])
+    checkout = cast(dict[str, object], actions["actions/checkout"])
+    checkout["tag_kind"] = "annotated"
+    checkout["tag_object"] = "a" * 40
+    lock_path = write_payload(tmp_path / "actions.lock.json", payload)
+    current = load_action_lock(lock_path)
+    proposed = resolutions()
+    previous = current["actions/checkout"]
+    proposed["actions/checkout"] = ActionResolution(
+        repository=previous.repository,
+        tag=previous.tag,
+        commit=previous.commit,
+        tag_kind="annotated",
+        tag_object="b" * 40,
+        upstream_url=previous.upstream_url,
+    )
+
+    plan = build_plan(current, lock_path.read_bytes(), proposed)
+    checkout_plan = cast(
+        dict[str, object], cast(dict[str, object], plan["actions"])["actions/checkout"]
+    )
+
+    assert plan["moved_tags"] == ["actions/checkout"]
+    assert checkout_plan["previous_tag_kind"] == "annotated"
+    assert checkout_plan["previous_tag_object"] == "a" * 40
+
+
+def test_harden_runner_lock_tracks_current_official_stable_release() -> None:
+    root = Path(__file__).parents[2]
+    lock = load_action_lock(root / "governance" / "actions.lock.json")
+    hardened = lock["step-security/harden-runner"]
+
+    assert REVIEWED_RELEASE_TAGS["step-security/harden-runner"] == "v2.21.0"
+    assert hardened.tag == "v2.21.0"
+    assert hardened.tag_kind == "lightweight"
+    assert hardened.tag_object == "05e31511f85b41b11d1cf0ef85d0992719546e2c"
+    assert hardened.commit == "05e31511f85b41b11d1cf0ef85d0992719546e2c"

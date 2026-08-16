@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import os
+import stat
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 from template_tools.actions import (
     APPROVED_ACTIONS,
@@ -28,6 +32,102 @@ from template_tools.actions import (
 from template_tools.jsonio import write_canonical_json
 
 Resolver = Callable[[str, str], ActionResolution]
+
+
+class _PathIdentity(NamedTuple):
+    device: int
+    inode: int
+    mode: int
+    links: int
+    attributes: int
+    size: int
+    modified_ns: int
+
+
+def _path_metadata(path: Path) -> os.stat_result:
+    return path.lstat()
+
+
+def _validated_lock_identity(repository_root: Path, lock_path: Path) -> tuple[_PathIdentity, ...]:
+    root = Path(os.path.abspath(repository_root))
+    expected_lock = root.joinpath(*LOCK_TARGET.split("/"))
+    if Path(os.path.abspath(lock_path)) != expected_lock:
+        raise ActionLockError("action lock target identity is not canonical")
+    paths = [root]
+    current = root
+    for part in LOCK_TARGET.split("/"):
+        current /= part
+        paths.append(current)
+    identities: list[_PathIdentity] = []
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    for index, path in enumerate(paths):
+        try:
+            metadata = _path_metadata(path)
+        except OSError:
+            raise ActionLockError("cannot inspect canonical action lock identity") from None
+        attributes = int(getattr(metadata, "st_file_attributes", 0))
+        if stat.S_ISLNK(metadata.st_mode):
+            raise ActionLockError("canonical action lock chain contains a symlink")
+        if attributes & reparse_flag:
+            raise ActionLockError("canonical action lock chain contains a reparse point")
+        is_leaf = index == len(paths) - 1
+        if is_leaf:
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ActionLockError("canonical action lock leaf is not a regular file")
+            if metadata.st_nlink != 1:
+                raise ActionLockError("canonical action lock leaf is a hardlink")
+        elif not stat.S_ISDIR(metadata.st_mode):
+            raise ActionLockError("canonical action lock ancestor is not a directory")
+        identities.append(
+            _PathIdentity(
+                device=metadata.st_dev,
+                inode=metadata.st_ino,
+                mode=metadata.st_mode,
+                links=metadata.st_nlink,
+                attributes=attributes,
+                size=int(getattr(metadata, "st_size", -1)) if is_leaf else -1,
+                modified_ns=int(getattr(metadata, "st_mtime_ns", -1)) if is_leaf else -1,
+            )
+        )
+    return tuple(identities)
+
+
+def _replace_canonical_lock(
+    repository_root: Path,
+    lock_path: Path,
+    proposed_raw: bytes,
+    expected_identity: tuple[_PathIdentity, ...],
+) -> None:
+    if _validated_lock_identity(repository_root, lock_path) != expected_identity:
+        raise ActionLockError("canonical action lock identity changed during validation")
+    descriptor = -1
+    staging_path: Path | None = None
+    try:
+        descriptor, raw_staging_path = tempfile.mkstemp(
+            dir=lock_path.parent,
+            prefix=f".{lock_path.name}.",
+            suffix=".tmp",
+        )
+        staging_path = Path(raw_staging_path)
+        with os.fdopen(descriptor, "wb") as stream:
+            descriptor = -1
+            stream.write(proposed_raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if _validated_lock_identity(repository_root, lock_path) != expected_identity:
+            raise ActionLockError("canonical action lock identity changed during write fencing")
+        os.replace(staging_path, lock_path)
+        staging_path = None
+    except ActionLockError:
+        raise
+    except OSError:
+        raise ActionLockError("cannot write canonical action lock") from None
+    finally:
+        if descriptor != -1:
+            os.close(descriptor)
+        if staging_path is not None:
+            with contextlib.suppress(OSError):
+                staging_path.unlink()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -120,7 +220,44 @@ def _apply(
     proposed = validate_plan(payload)
     proposed_raw = canonical_json_bytes(action_lock_payload(proposed))
     lock_path = repository_root / LOCK_TARGET
+    lock_identity = _validated_lock_identity(repository_root, lock_path)
     current_raw = _read_bytes(lock_path, "action lock")
+    current = parse_action_lock(current_raw, require_complete=False)
+    if hashlib.sha256(current_raw).hexdigest() != payload["previous_lock_sha256"]:
+        raise ActionLockError("target action lock no longer matches the plan base")
+    planned_actions = cast(dict[str, object], payload["actions"])
+    actual_moved: list[str] = []
+    for repository in sorted(APPROVED_ACTIONS):
+        previous = current.get(repository)
+        entry = cast(dict[str, object], planned_actions[repository])
+        recorded_previous = (
+            entry["previous_tag"],
+            entry["previous_commit"],
+            entry["previous_tag_kind"],
+            entry["previous_tag_object"],
+        )
+        actual_previous = (
+            previous.tag if previous is not None else None,
+            previous.commit if previous is not None else None,
+            previous.tag_kind if previous is not None else None,
+            previous.tag_object if previous is not None else None,
+        )
+        if recorded_previous != actual_previous:
+            raise ActionLockError("plan previous state does not match the current action lock")
+        if (
+            previous is not None
+            and previous.tag == proposed[repository].tag
+            and (
+                previous.commit != proposed[repository].commit
+                or previous.tag_object != proposed[repository].tag_object
+            )
+        ):
+            actual_moved.append(repository)
+    moved = cast(list[str], payload["moved_tags"])
+    if moved != actual_moved:
+        raise ActionLockError("plan moved-tag evidence does not match the current action lock")
+    if moved and (not accept_tag_move or confirm_tag_move_sha256 != actual_plan_sha256):
+        raise ActionLockError("moved tags require both explicit independent confirmations")
     if current_raw == proposed_raw:
         write_canonical_json(
             {
@@ -130,33 +267,7 @@ def _apply(
             }
         )
         return 0
-    if hashlib.sha256(current_raw).hexdigest() != payload["previous_lock_sha256"]:
-        raise ActionLockError("target action lock no longer matches the plan base")
-    current = parse_action_lock(current_raw, require_complete=False)
-    planned_actions = cast(dict[str, object], payload["actions"])
-    actual_moved: list[str] = []
-    for repository in sorted(APPROVED_ACTIONS):
-        previous = current.get(repository)
-        entry = cast(dict[str, object], planned_actions[repository])
-        if entry["previous_tag"] != (previous.tag if previous is not None else None) or entry[
-            "previous_commit"
-        ] != (previous.commit if previous is not None else None):
-            raise ActionLockError("plan previous state does not match the current action lock")
-        if (
-            previous is not None
-            and previous.tag == proposed[repository].tag
-            and previous.commit != proposed[repository].commit
-        ):
-            actual_moved.append(repository)
-    moved = cast(list[str], payload["moved_tags"])
-    if moved != actual_moved:
-        raise ActionLockError("plan moved-tag evidence does not match the current action lock")
-    if moved and (not accept_tag_move or confirm_tag_move_sha256 != actual_plan_sha256):
-        raise ActionLockError("moved tags require both explicit independent confirmations")
-    try:
-        lock_path.write_bytes(proposed_raw)
-    except OSError:
-        raise ActionLockError("cannot write canonical action lock") from None
+    _replace_canonical_lock(repository_root, lock_path, proposed_raw, lock_identity)
     write_canonical_json(
         {
             "changed": True,
