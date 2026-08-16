@@ -374,6 +374,48 @@ def test_profile_requires_explicit_boolean_derivative_policy(
     assert_invalid(write_manifest(tmp_path, payload))
 
 
+def test_rejects_child_that_understates_inherited_derivative_policy(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["profiles"]["node"]["contains_astrbot_derivative"] = True
+    payload["profiles"]["web"]["contains_astrbot_derivative"] = False
+
+    with pytest.raises(ManifestError, match="inherited derivative"):
+        load_manifest(write_manifest(tmp_path, payload))
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ("top_level", "profile", "derivative_flag", "nested_object"),
+)
+def test_rejects_duplicate_exact_json_keys_in_every_object(
+    tmp_path: Path, mutation: str
+) -> None:
+    manifest_path = write_manifest(tmp_path)
+    raw = FIXTURE.read_text(encoding="utf-8")
+    if mutation == "top_level":
+        raw = raw.replace('"schema_version": 1,', '"schema_version": 1, "schema_version": 1,', 1)
+    elif mutation == "profile":
+        python_profile = (
+            '"python": {"layers": ["blueprint/profiles/python"], "extends": [], '
+            '"contains_astrbot_derivative": false}'
+        )
+        raw = raw.replace(python_profile, f"{python_profile}, {python_profile}", 1)
+    elif mutation == "derivative_flag":
+        raw = raw.replace(
+            '"contains_astrbot_derivative": false',
+            '"contains_astrbot_derivative": true, "contains_astrbot_derivative": false',
+            1,
+        )
+    else:
+        raw = raw.replace('"allowed_overrides": {}', '"allowed_overrides": {"x": 1, "x": 2}')
+    manifest_path.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(ManifestError, match="duplicate exact key") as error:
+        load_manifest(manifest_path)
+
+    assert str(tmp_path) not in str(error.value)
+
+
 def test_load_manifest_binds_manifest_and_action_lock_digests(tmp_path: Path) -> None:
     manifest_path = write_manifest(tmp_path)
     action_lock = tmp_path / "governance" / "actions.lock.json"

@@ -34,6 +34,10 @@ _PACK_KEYS = frozenset({"layers"})
 _DEFAULT_KEYS = frozenset({"packs", "license"})
 
 
+class _DuplicateExactKeyError(ValueError):
+    pass
+
+
 def _invalid(message: str) -> ManifestError:
     return ManifestError(message)
 
@@ -57,6 +61,15 @@ def _string(value: object, label: str) -> str:
     if not isinstance(value, str) or not value:
         raise _invalid(f"{label} must be a non-empty string")
     return value
+
+
+def _reject_duplicate_exact_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateExactKeyError
+        result[key] = value
+    return result
 
 
 def _integer(value: object, label: str) -> int:
@@ -214,8 +227,9 @@ def _parse_packs(repository_root: Path, raw_packs: object) -> Mapping[str, PackS
     return MappingProxyType(parsed)
 
 
-def _validate_profile_graph(profiles: Mapping[str, ProfileSpec]) -> None:
+def _validate_profile_graph(profiles: Mapping[str, ProfileSpec]) -> tuple[str, ...]:
     state: dict[str, int] = {}
+    order: list[str] = []
     for name in profiles:
         if state.get(name, 0) == 2:
             continue
@@ -225,6 +239,7 @@ def _validate_profile_graph(profiles: Mapping[str, ProfileSpec]) -> None:
             current_state = state.get(current_name, 0)
             if finish:
                 state[current_name] = 2
+                order.append(current_name)
                 continue
             if current_state == 1:
                 raise _invalid(f"profile inheritance cycle reaches: {current_name}")
@@ -242,6 +257,21 @@ def _validate_profile_graph(profiles: Mapping[str, ProfileSpec]) -> None:
                     raise _invalid(f"profile inheritance cycle reaches: {parent}")
                 if parent_state != 2:
                     stack.append((parent, False))
+    return tuple(order)
+
+
+def _validate_derivative_policy(
+    profiles: Mapping[str, ProfileSpec], profile_order: tuple[str, ...]
+) -> None:
+    effective: dict[str, bool] = {}
+    for name in profile_order:
+        profile = profiles[name]
+        inherited = any(effective[parent] for parent in profile.extends)
+        if inherited and not profile.contains_astrbot_derivative:
+            raise _invalid(
+                f"profiles.{name} understates inherited derivative policy"
+            )
+        effective[name] = profile.contains_astrbot_derivative or inherited
 
 
 def _parse_defaults(
@@ -269,7 +299,7 @@ def load_manifest(path: Path) -> TemplateManifest:
     try:
         manifest_path = ensure_within(path.parent, path)
         raw_bytes = _read_regular(manifest_path, f"manifest {path.name}")
-        raw = json.loads(raw_bytes)
+        raw = json.loads(raw_bytes, object_pairs_hook=_reject_duplicate_exact_keys)
     except PathSafetyError:
         raise _invalid("manifest path contains a link or reparse point") from None
     except json.JSONDecodeError as error:
@@ -278,6 +308,8 @@ def load_manifest(path: Path) -> TemplateManifest:
         ) from None
     except UnicodeDecodeError:
         raise _invalid(f"manifest {path.name} is not UTF-8") from None
+    except _DuplicateExactKeyError:
+        raise _invalid("manifest contains a duplicate exact key") from None
     manifest = _mapping(raw, "manifest")
     _exact_keys(manifest, _TOP_LEVEL_KEYS, "manifest")
 
@@ -288,7 +320,8 @@ def load_manifest(path: Path) -> TemplateManifest:
     token_prefix = _string(manifest["token_prefix"], "token_prefix")
     token_suffix = _string(manifest["token_suffix"], "token_suffix")
     profiles = _parse_profiles(repository_root, manifest["profiles"])
-    _validate_profile_graph(profiles)
+    profile_order = _validate_profile_graph(profiles)
+    _validate_derivative_policy(profiles, profile_order)
     packs = _parse_packs(repository_root, manifest["packs"])
 
     raw_licenses = _mapping(manifest["licenses"], "licenses")

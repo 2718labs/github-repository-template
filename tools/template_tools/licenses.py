@@ -132,6 +132,25 @@ class LicenseSelection:
         )
 
 
+def _effective_derivative_policy(manifest: TemplateManifest, profile_name: str) -> bool:
+    pending = [profile_name]
+    visited: set[str] = set()
+    effective = False
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        profile = manifest.profiles.get(name)
+        if profile is None:
+            raise _invalid(f"unknown inherited profile: {name}")
+        if type(profile.contains_astrbot_derivative) is not bool:
+            raise _invalid("contains_astrbot_derivative must be a boolean")
+        effective = effective or profile.contains_astrbot_derivative
+        pending.extend(profile.extends)
+    return effective
+
+
 def verify_license_catalog(
     manifest: TemplateManifest, catalog_path: Path | None = None
 ) -> LicenseCatalog:
@@ -218,11 +237,7 @@ def select_license(
 ) -> LicenseSelection:
     if request.profile not in manifest.profiles:
         raise _invalid(f"unknown profile: {request.profile}")
-    contains_astrbot_derivative = manifest.profiles[
-        request.profile
-    ].contains_astrbot_derivative
-    if type(contains_astrbot_derivative) is not bool:
-        raise _invalid("contains_astrbot_derivative must be a boolean")
+    contains_astrbot_derivative = _effective_derivative_policy(manifest, request.profile)
     if request.license not in manifest.licenses:
         raise _invalid(f"unknown license: {request.license}")
     if contains_astrbot_derivative and request.license != "AGPL-3.0-only":

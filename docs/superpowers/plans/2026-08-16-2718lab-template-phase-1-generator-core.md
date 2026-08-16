@@ -162,9 +162,9 @@ The first test fixture must use this exact shape:
   "token_prefix": "__2718LAB_",
   "token_suffix": "__",
   "profiles": {
-    "python": {"layers": ["blueprint/profiles/python"], "extends": []},
-    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"]},
-    "node": {"layers": ["blueprint/profiles/node"], "extends": []}
+    "python": {"layers": ["blueprint/profiles/python"], "extends": [], "contains_astrbot_derivative": false},
+    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"], "contains_astrbot_derivative": false},
+    "node": {"layers": ["blueprint/profiles/node"], "extends": [], "contains_astrbot_derivative": false}
   },
   "packs": {
     "automation-max": {"layers": ["blueprint/packs/automation-max"]},
@@ -216,7 +216,7 @@ class StateError(TemplateError):
     code = "STATE_INVALID"
 ```
 
-- [ ] Implement frozen models for `LayerSpec`, `ProfileSpec`, `PackSpec`, `TemplateManifest`, and `GenerationRequest`. `GenerationRequest` must require a profile and normalize repository name, Python import name, display name, license, and selected packs.
+- [ ] Implement frozen models for `LayerSpec`, `ProfileSpec`, `PackSpec`, `TemplateManifest`, and `GenerationRequest`. Every profile must declare boolean `contains_astrbot_derivative`; a child may not declare `false` when any ancestor declares `true`, and defensive policy checks use the logical OR across the complete ancestor closure. `GenerationRequest` must require a profile and normalize repository name, Python import name, display name, license, and selected packs.
 
 - [ ] Create the bootstrap action lock with exact content; Phase 4 replaces the empty action map through its reviewed resolver:
 
@@ -227,7 +227,7 @@ class StateError(TemplateError):
 }
 ```
 
-- [ ] Implement `load_manifest(path: Path) -> TemplateManifest` using `json.loads(path.read_text(encoding="utf-8"))`. Reject booleans where integers are required, duplicate logical names after case-folding, unknown keys at every modeled level, inheritance cycles, paths outside the repository, and absent layer/license/action-lock files.
+- [ ] Implement `load_manifest(path: Path) -> TemplateManifest` with strict JSON decoding that rejects duplicate exact keys in every object before schema validation. Reject booleans where integers are required, duplicate logical names after case-folding, unknown keys at every modeled level, inheritance cycles, paths outside the repository, and absent layer/license/action-lock files.
 
 - [ ] Make inheritance resolution deterministic with depth-first traversal and a stable first-seen layer order. Reject a profile that reaches itself through any chain.
 

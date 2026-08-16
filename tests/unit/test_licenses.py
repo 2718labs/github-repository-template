@@ -247,6 +247,52 @@ def test_explicit_derivative_flag_not_profile_name_controls_policy() -> None:
     assert selection.spdx_id == "MIT"
 
 
+@pytest.mark.parametrize("license_name", ("MIT", "Apache-2.0"))
+def test_forged_manifest_cannot_understate_inherited_derivative_policy(
+    license_name: str,
+) -> None:
+    manifest = _manifest()
+    profiles = dict(manifest.profiles)
+    profiles["child"] = ProfileSpec(
+        name="child",
+        layers=profiles["python"].layers,
+        extends=("astrbot",),
+        contains_astrbot_derivative=False,
+    )
+
+    with pytest.raises(StateError, match=r"requires AGPL-3\.0-only"):
+        select_license(
+            replace(manifest, profiles=MappingProxyType(profiles)),
+            _request(profile="child", license_name=license_name),
+        )
+
+
+def test_effective_derivative_policy_handles_deep_forged_inheritance_iteratively() -> None:
+    manifest = _manifest()
+    profiles: dict[str, ProfileSpec] = {
+        "root": replace(
+            manifest.profiles["astrbot"],
+            name="root",
+            contains_astrbot_derivative=True,
+        )
+    }
+    for index in range(1100):
+        name = f"child-{index}"
+        parent = "root" if index == 0 else f"child-{index - 1}"
+        profiles[name] = ProfileSpec(
+            name=name,
+            layers=manifest.profiles["python"].layers,
+            extends=(parent,),
+            contains_astrbot_derivative=False,
+        )
+
+    with pytest.raises(StateError, match=r"requires AGPL-3\.0-only"):
+        select_license(
+            replace(manifest, profiles=MappingProxyType(profiles)),
+            _request(profile="child-1099", license_name="MIT"),
+        )
+
+
 def test_generation_request_omitted_license_defaults_to_agpl() -> None:
     request = GenerationRequest(profile="python", repository_name="sample-repo", year=2026)
 
