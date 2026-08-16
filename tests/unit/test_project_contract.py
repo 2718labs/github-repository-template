@@ -1,4 +1,5 @@
 import ast
+import os
 import shutil
 import subprocess
 import sys
@@ -54,14 +55,22 @@ def test_posix_wrapper_is_tracked_executable() -> None:
     ("tool", "arguments"),
     (("pwsh", ("-NoProfile", "-File", "scripts/init.ps1")), ("sh", ("scripts/init.sh",))),
 )
-def test_shell_wrappers_exit_safely(tool: str, arguments: tuple[str, ...]) -> None:
+def test_shell_wrappers_propagate_cli_usage_exit(tool: str, arguments: tuple[str, ...]) -> None:
     executable = shutil.which(tool)
     if executable is None:
         pytest.skip(f"{tool} is unavailable in the current environment")
+    environment = dict(os.environ)
+    if tool == "pwsh":
+        environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment["PATH"]
     result = subprocess.run(
-        [executable, *arguments], cwd=ROOT, check=False, capture_output=True, text=True
+        [executable, *arguments],
+        cwd=ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 2, result.stderr
 
 
 @pytest.mark.parametrize(

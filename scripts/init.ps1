@@ -1,2 +1,6 @@
-#!/usr/bin/env pwsh
-# Safe placeholder; generation is intentionally not implemented yet.
+[CmdletBinding()]
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+& python (Join-Path $repoRoot 'tools\init.py') @Arguments
+exit $LASTEXITCODE
