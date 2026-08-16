@@ -6,6 +6,20 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from template_tools.errors import PathSafetyError
 
+_WINDOWS_FORBIDDEN_COMPONENT_CHARACTERS = frozenset('<>:"\\|?*')
+_WINDOWS_DEVICE_BASENAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "conin$",
+        "conout$",
+        *(f"com{number}" for number in range(1, 10)),
+        *(f"lpt{number}" for number in range(1, 10)),
+    }
+)
+
 
 def _unsafe(category: str) -> PathSafetyError:
     """Return an error which identifies a category without disclosing a path."""
@@ -45,6 +59,38 @@ def _real_directory(path: Path, category: str) -> None:
         raise _unsafe(category)
 
 
+def _validate_lexical_path(path: Path, category: str, *, allow_missing_leaf: bool) -> Path:
+    """Reject linked ancestors before resolution can erase their lexical identity."""
+    if any(component in {".", ".."} for component in path.parts):
+        raise _unsafe(category)
+    try:
+        absolute = Path(os.path.abspath(path))
+    except OSError as error:
+        raise _unsafe(category) from error
+
+    anchor = Path(absolute.anchor)
+    if not absolute.anchor:
+        raise _unsafe(category)
+    _real_directory(anchor, category)
+    components = absolute.parts[1:]
+    current = anchor
+    for index, component in enumerate(components):
+        current = current / component
+        try:
+            metadata = current.lstat()
+        except FileNotFoundError:
+            if allow_missing_leaf and index == len(components) - 1:
+                return absolute
+            raise _unsafe(category) from None
+        except OSError as error:
+            raise _unsafe(category) from error
+        if _is_link_or_reparse(metadata):
+            raise _unsafe(category)
+        if index < len(components) - 1 and not stat.S_ISDIR(metadata.st_mode):
+            raise _unsafe(category)
+    return absolute
+
+
 def _require_string(value: object) -> str:
     """Keep the runtime public boundary strict despite static annotations."""
     if not isinstance(value, str):
@@ -54,10 +100,12 @@ def _require_string(value: object) -> str:
 
 def ensure_safe_target(repo_root: Path, target: Path) -> Path:
     """Return an absolute target only when it is outside source roots and empty or absent."""
-    _real_directory(repo_root, "repository root")
+    lexical_root = _validate_lexical_path(repo_root, "repository root", allow_missing_leaf=False)
+    lexical_target = _validate_lexical_path(target, "target", allow_missing_leaf=True)
+    _real_directory(lexical_root, "repository root")
     try:
-        resolved_root = repo_root.resolve(strict=False)
-        resolved_target = target.resolve(strict=False)
+        resolved_root = lexical_root.resolve(strict=False)
+        resolved_target = lexical_target.resolve(strict=False)
     except OSError as error:
         raise _unsafe("target resolution") from error
 
@@ -65,16 +113,16 @@ def ensure_safe_target(repo_root: Path, target: Path) -> Path:
         raise _unsafe("target overlaps repository")
 
     try:
-        target_metadata = target.lstat()
+        target_metadata = lexical_target.lstat()
     except FileNotFoundError:
-        _real_directory(target.parent, "target parent")
+        _real_directory(lexical_target.parent, "target parent")
     except OSError as error:
         raise _unsafe("target") from error
     else:
         if _is_link_or_reparse(target_metadata) or not stat.S_ISDIR(target_metadata.st_mode):
             raise _unsafe("target")
         try:
-            next(target.iterdir())
+            next(lexical_target.iterdir())
         except StopIteration:
             pass
         except OSError as error:
@@ -95,6 +143,16 @@ def normalize_output_path(value: str) -> PurePosixPath:
     segments = value.split("/")
     if any(segment in {"", ".", ".."} for segment in segments):
         raise _unsafe("output syntax")
+    for segment in segments:
+        if (
+            any(character in _WINDOWS_FORBIDDEN_COMPONENT_CHARACTERS for character in segment)
+            or any(ord(character) < 32 for character in segment)
+            or segment.endswith((".", " "))
+        ):
+            raise _unsafe("output syntax")
+        device_basename = segment.split(".", maxsplit=1)[0].rstrip(" ").casefold()
+        if device_basename in _WINDOWS_DEVICE_BASENAMES:
+            raise _unsafe("output syntax")
 
     windows_path = PureWindowsPath(value)
     posix_path = PurePosixPath(value)
@@ -105,9 +163,11 @@ def normalize_output_path(value: str) -> PurePosixPath:
 
 def ensure_within(root: Path, candidate: Path) -> Path:
     """Resolve both paths and reject candidates not contained by root."""
+    lexical_root = _validate_lexical_path(root, "allowed root", allow_missing_leaf=False)
+    lexical_candidate = _validate_lexical_path(candidate, "candidate", allow_missing_leaf=True)
     try:
-        resolved_root = root.resolve(strict=False)
-        resolved_candidate = candidate.resolve(strict=False)
+        resolved_root = lexical_root.resolve(strict=False)
+        resolved_candidate = lexical_candidate.resolve(strict=False)
     except OSError as error:
         raise _unsafe("containment resolution") from error
     if not _is_within(resolved_root, resolved_candidate):
@@ -117,9 +177,10 @@ def ensure_within(root: Path, candidate: Path) -> Path:
 
 def iter_regular_files(layer: Path) -> list[Path]:
     """Return sorted regular files and reject symlinks or special files."""
-    _real_directory(layer, "layer root")
+    lexical_layer = _validate_lexical_path(layer, "layer root", allow_missing_leaf=False)
+    _real_directory(lexical_layer, "layer root")
     try:
-        root = layer.resolve(strict=False)
+        root = lexical_layer.resolve(strict=False)
     except OSError as error:
         raise _unsafe("layer resolution") from error
 

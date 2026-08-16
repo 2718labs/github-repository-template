@@ -2,6 +2,7 @@
 
 import os
 import stat
+import subprocess
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -28,6 +29,21 @@ def create_symlink(link: Path, target: Path, *, is_directory: bool) -> None:
         os.symlink(target, link, target_is_directory=is_directory)
     except OSError as error:
         pytest.skip(f"symlink creation unavailable: {error.__class__.__name__}")
+
+
+def create_junction(link: Path, target: Path) -> None:
+    """Create a real Windows junction or skip only when the host cannot do so."""
+    if os.name != "nt":
+        pytest.skip("junctions are only available on Windows")
+    command = f'mklink /J "{link}" "{target}"'
+    try:
+        result = subprocess.run(
+            ("cmd", "/d", "/c", command), check=False, capture_output=True, text=True
+        )
+    except OSError as error:
+        pytest.skip(f"junction creation unavailable: {error.__class__.__name__}")
+    if result.returncode != 0:
+        pytest.skip("junction creation unavailable")
 
 
 def test_safe_target_accepts_absent_target_with_existing_parent(tmp_path: Path) -> None:
@@ -89,6 +105,30 @@ def test_safe_target_rejects_symlink_target(tmp_path: Path) -> None:
     assert_path_unsafe(lambda: ensure_safe_target(repo_root, target))
 
 
+def test_safe_target_rejects_symlink_ancestor_of_repository_root(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    actual_root = source / "template"
+    source.mkdir()
+    actual_root.mkdir()
+    root_alias = tmp_path / "source-alias"
+    create_symlink(root_alias, source, is_directory=True)
+    target = tmp_path / "generated"
+
+    assert_path_unsafe(lambda: ensure_safe_target(root_alias / "template", target))
+
+
+def test_safe_target_rejects_symlink_ancestor_of_target_parent(tmp_path: Path) -> None:
+    repo_root = tmp_path / "template"
+    target_source = tmp_path / "target-source"
+    target_parent = target_source / "parent"
+    repo_root.mkdir()
+    target_parent.mkdir(parents=True)
+    target_alias = tmp_path / "target-alias"
+    create_symlink(target_alias, target_source, is_directory=True)
+
+    assert_path_unsafe(lambda: ensure_safe_target(repo_root, target_alias / "parent" / "generated"))
+
+
 @pytest.mark.parametrize(
     "value",
     (
@@ -106,6 +146,28 @@ def test_safe_target_rejects_symlink_target(tmp_path: Path) -> None:
         "\\\\server\\share\\file",
         "folder\\file",
         "file\x00name",
+        "name:part",
+        "bad<name",
+        "bad>name",
+        'bad"name',
+        "bad|name",
+        "bad?name",
+        "bad*name",
+        "control\x1fname",
+        "dir/leaf. ",
+        "trailing.",
+        "trailing ",
+        "CON",
+        "PRN.txt",
+        "NUL.txt",
+        "AUX.log",
+        "COM1",
+        "COM9.ext",
+        "LPT1",
+        "LPT9.ext",
+        "CONIN$",
+        "CONOUT$.txt",
+        "C:relative",
     ),
 )
 def test_normalize_output_path_rejects_unsafe_syntax(value: str) -> None:
@@ -123,13 +185,36 @@ def test_normalize_output_path_returns_stable_relative_posix_path() -> None:
     assert type(normalized) is PurePosixPath
 
 
+def test_normalize_output_path_allows_unicode_file_names() -> None:
+    assert normalize_output_path("资料/éclair-文档.txt") == PurePosixPath("资料/éclair-文档.txt")
+
+
 def test_ensure_within_returns_resolved_contained_path(tmp_path: Path) -> None:
     root = tmp_path / "root"
-    candidate = root / "child" / ".." / "file.txt"
+    candidate = root / "file.txt"
     candidate.parent.mkdir(parents=True)
     candidate.write_text("ok", encoding="utf-8")
 
     assert ensure_within(root, candidate) == (root / "file.txt").resolve()
+
+
+def test_ensure_within_rejects_lexical_parent_segment(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    candidate = root / "child" / ".." / "file.txt"
+
+    assert_path_unsafe(lambda: ensure_within(root, candidate))
+
+
+def test_ensure_within_rejects_symlink_ancestor_of_root(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    root = source / "root"
+    source.mkdir()
+    root.mkdir()
+    source_alias = tmp_path / "source-alias"
+    create_symlink(source_alias, source, is_directory=True)
+
+    assert_path_unsafe(lambda: ensure_within(source_alias / "root", source_alias / "root" / "file"))
 
 
 def test_ensure_within_rejects_escape_without_disclosing_absolute_paths(tmp_path: Path) -> None:
@@ -170,6 +255,18 @@ def test_iter_regular_files_rejects_symlink_layer_root(tmp_path: Path) -> None:
     assert_path_unsafe(lambda: iter_regular_files(layer))
 
 
+def test_iter_regular_files_rejects_symlink_ancestor_of_layer(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    layer = source / "layer"
+    source.mkdir()
+    layer.mkdir()
+    (layer / "file.txt").write_text("content", encoding="utf-8")
+    source_alias = tmp_path / "source-alias"
+    create_symlink(source_alias, source, is_directory=True)
+
+    assert_path_unsafe(lambda: iter_regular_files(source_alias / "layer"))
+
+
 def test_iter_regular_files_rejects_symlink_directory_entry(tmp_path: Path) -> None:
     layer = tmp_path / "layer"
     external = tmp_path / "external"
@@ -178,6 +275,29 @@ def test_iter_regular_files_rejects_symlink_directory_entry(tmp_path: Path) -> N
     create_symlink(layer / "linked-directory", external, is_directory=True)
 
     assert_path_unsafe(lambda: iter_regular_files(layer))
+
+
+def test_iter_regular_files_rejects_nested_symlink_directory_entry(tmp_path: Path) -> None:
+    layer = tmp_path / "layer"
+    external = tmp_path / "external"
+    nested = layer / "ordinary"
+    nested.mkdir(parents=True)
+    external.mkdir()
+    create_symlink(nested / "linked-directory", external, is_directory=True)
+
+    assert_path_unsafe(lambda: iter_regular_files(layer))
+
+
+def test_iter_regular_files_rejects_junction_ancestor_of_layer(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    layer = source / "layer"
+    source.mkdir()
+    layer.mkdir()
+    (layer / "file.txt").write_text("content", encoding="utf-8")
+    source_alias = tmp_path / "source-junction"
+    create_junction(source_alias, source)
+
+    assert_path_unsafe(lambda: iter_regular_files(source_alias / "layer"))
 
 
 def test_iter_regular_files_rejects_symlink_file_entry(tmp_path: Path) -> None:
