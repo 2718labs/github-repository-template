@@ -379,3 +379,49 @@ def test_remote_apply_docs_preserve_exclusions_and_verification_commands() -> No
     assert code_block_lines(remote_doc, "Verification commands") == cast(
         list[str], repository["verification_commands"]
     )
+
+
+def test_remote_apply_docs_retain_independent_ordinary_apply_prohibitions() -> None:
+    repository = load_json_yaml("repository-settings.yml")
+    actions = load_json_yaml("action-permissions.yml")
+    remote_doc = ROOT / "docs" / "governance" / "remote-apply.md"
+    ordinary_apply = cast(dict[str, object], repository["ordinary_apply"])
+    main_ruleset = cast(dict[str, object], repository["main_ruleset"])
+    excluded_operations = {
+        item["operation"]
+        for item in cast(list[dict[str, str]], ordinary_apply["excluded_operations"])
+    }
+
+    assert (
+        "A successful local test does not install external apps, prove permissions, "
+        "change billing, enable the template flag, create secrets, delete labels, "
+        "or publish a release."
+    ) in remote_doc.read_text(encoding="utf-8")
+    assert ordinary_apply["external_app_installation"] == "forbidden"
+    assert ordinary_apply["billing_changes"] == "forbidden"
+    assert ordinary_apply["destructive_changes"] == "forbidden"
+    assert {
+        "app_installation",
+        "billing_change",
+        "label_deletion",
+        "release_creation",
+        "secret_creation",
+    } <= excluded_operations
+    assert all(
+        main_ruleset[setting] is True
+        for setting in (
+            "block_deletions",
+            "block_force_pushes",
+            "require_code_owner_review",
+            "require_conversation_resolution",
+            "require_pull_request",
+            "require_status_checks",
+            "restrict_branch_creation",
+            "restrict_branch_updates_to_pull_requests",
+        )
+    )
+    assert actions["workflow_defaults"] == {"contents": "read"}
+    assert actions["job_permissions"] == {"explicit_write_grants_required": True}
+    assert actions["fork_pull_requests"] == {"repository_secrets": False, "token": "read_only"}
+    assert actions["checkout"] == {"persist_credentials": False}
+    assert actions["forbidden_events"] == ["pull_request_target"]
