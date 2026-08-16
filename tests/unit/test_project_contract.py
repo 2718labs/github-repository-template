@@ -21,6 +21,20 @@ def test_python_entry_points_are_import_only_and_exit_safely() -> None:
     for relative_path in ("tools/init.py", "tools/verify.py"):
         path = ROOT / relative_path
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        assert len(tree.body) == 2
+        assert isinstance(tree.body[0], ast.ImportFrom)
+        guard = tree.body[1]
+        assert isinstance(guard, ast.If)
+        assert len(guard.body) == 1
+        statement = guard.body[0]
+        assert isinstance(statement, ast.Raise)
+        assert isinstance(statement.exc, ast.Call)
+        assert isinstance(statement.exc.func, ast.Name)
+        assert statement.exc.func.id == "SystemExit"
+        assert len(statement.exc.args) == 1
+        assert isinstance(statement.exc.args[0], ast.Call)
+        assert isinstance(statement.exc.args[0].func, ast.Name)
+        assert statement.exc.args[0].func.id == "main"
         assert not any(
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             for node in ast.walk(tree)
