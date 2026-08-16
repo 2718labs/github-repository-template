@@ -1,0 +1,818 @@
+{
+  "schema_version": 1,
+  "labels": [
+    {
+      "name": "area:astrbot",
+      "color": "0366d6",
+      "description": "AstrBot area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:automation",
+      "color": "0366d6",
+      "description": "Automation area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:code",
+      "color": "0366d6",
+      "description": "Code area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:dependencies",
+      "color": "0366d6",
+      "description": "Dependencies area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:docs",
+      "color": "0366d6",
+      "description": "Docs area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:governance",
+      "color": "0366d6",
+      "description": "Governance area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:release",
+      "color": "0366d6",
+      "description": "Release area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:security",
+      "color": "0366d6",
+      "description": "Security area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "area:web",
+      "color": "0366d6",
+      "description": "Web area; managed by maintainers on issues and Actions Labeler on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "autorelease:pending",
+      "color": "fbca04",
+      "description": "Release candidate awaiting tagging; managed by Release Please.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "autorelease:tagged",
+      "color": "0e8a16",
+      "description": "Release candidate already tagged; managed by Release Please.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "community:good-first-issue",
+      "color": "0e8a16",
+      "description": "Approachable first contribution; managed by maintainers.",
+      "targets": [
+        "issue"
+      ]
+    },
+    {
+      "name": "community:help-wanted",
+      "color": "0e8a16",
+      "description": "Community help requested; managed by maintainers.",
+      "targets": [
+        "issue"
+      ]
+    },
+    {
+      "name": "compat:backward-compatible",
+      "color": "0e8a16",
+      "description": "Backward-compatible change; managed by maintainers.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "compat:breaking",
+      "color": "d73a4a",
+      "description": "Breaking compatibility change; managed by maintainers.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "dependencies",
+      "color": "0366d6",
+      "description": "Scheduled dependency update; managed by Renovate.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "platform:astrbot",
+      "color": "0366d6",
+      "description": "AstrBot platform; managed by the issue-field labeler on issues and maintainers on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "platform:linux",
+      "color": "0366d6",
+      "description": "Linux platform; managed by the issue-field labeler on issues and maintainers on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "platform:macos",
+      "color": "0366d6",
+      "description": "macOS platform; managed by the issue-field labeler on issues and maintainers on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "platform:web",
+      "color": "0366d6",
+      "description": "Web platform; managed by the issue-field labeler on issues and maintainers on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "platform:windows",
+      "color": "0366d6",
+      "description": "Windows platform; managed by the issue-field labeler on issues and maintainers on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "priority:p0",
+      "color": "d73a4a",
+      "description": "Priority P0; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "priority:p1",
+      "color": "b60205",
+      "description": "Priority P1; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "priority:p2",
+      "color": "fbca04",
+      "description": "Priority P2; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "priority:p3",
+      "color": "0e8a16",
+      "description": "Priority P3; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "release:major",
+      "color": "d73a4a",
+      "description": "Release classification major; managed by maintainers.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "release:minor",
+      "color": "6f42c1",
+      "description": "Release classification minor; managed by maintainers.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "release:patch",
+      "color": "0e8a16",
+      "description": "Release classification patch; managed by maintainers.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "release:skip",
+      "color": "6a737d",
+      "description": "Release classification skip; managed by maintainers.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "resolution:duplicate",
+      "color": "6a737d",
+      "description": "Issue resolution duplicate; managed by maintainers.",
+      "targets": [
+        "issue"
+      ]
+    },
+    {
+      "name": "resolution:invalid",
+      "color": "6a737d",
+      "description": "Issue resolution invalid; managed by maintainers.",
+      "targets": [
+        "issue"
+      ]
+    },
+    {
+      "name": "resolution:wontfix",
+      "color": "6a737d",
+      "description": "Issue resolution wontfix; managed by maintainers.",
+      "targets": [
+        "issue"
+      ]
+    },
+    {
+      "name": "security-update",
+      "color": "d73a4a",
+      "description": "Vulnerability remediation update; managed by Dependabot.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "size:l",
+      "color": "f9d0c4",
+      "description": "Pull request size L; managed by Dosu.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "size:m",
+      "color": "fef2c0",
+      "description": "Pull request size M; managed by Dosu.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "size:s",
+      "color": "7cc4ff",
+      "description": "Pull request size S; managed by Dosu.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "size:xl",
+      "color": "d93f0b",
+      "description": "Pull request size XL; managed by Dosu.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "size:xs",
+      "color": "c2e0c6",
+      "description": "Pull request size XS; managed by Dosu.",
+      "targets": [
+        "pull_request"
+      ]
+    },
+    {
+      "name": "status:blocked",
+      "color": "d73a4a",
+      "description": "Blocked work; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "status:in-progress",
+      "color": "0366d6",
+      "description": "Work in progress; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "status:needs-info",
+      "color": "fbca04",
+      "description": "More information required; managed by Dosu.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "status:needs-review",
+      "color": "6f42c1",
+      "description": "Review requested; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "status:ready",
+      "color": "0e8a16",
+      "description": "Ready for the next governed step; managed by maintainers.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "status:stale",
+      "color": "fbca04",
+      "description": "Inactive issue or pull request; managed by Dosu.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "type:bug",
+      "color": "d73a4a",
+      "description": "Bug report; managed by GitHub Issue Forms on issues and Semantic PR automation on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "type:design-rfc",
+      "color": "6f42c1",
+      "description": "Design request for comments; managed by GitHub Issue Forms on issues and Semantic PR automation on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "type:docs",
+      "color": "0366d6",
+      "description": "Documentation change; managed by GitHub Issue Forms on issues and Semantic PR automation on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "type:feature",
+      "color": "0e8a16",
+      "description": "Feature request; managed by GitHub Issue Forms on issues and Semantic PR automation on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    },
+    {
+      "name": "type:research",
+      "color": "6f42c1",
+      "description": "Research work; managed by GitHub Issue Forms on issues and Semantic PR automation on pull requests.",
+      "targets": [
+        "issue",
+        "pull_request"
+      ]
+    }
+  ],
+  "ownership": [
+    {
+      "target": "issue",
+      "label": "area:astrbot",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:automation",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:code",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:dependencies",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:docs",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:governance",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:release",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:security",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "area:web",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "community:good-first-issue",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "community:help-wanted",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "platform:astrbot",
+      "writer": "github-actions:issue-field-labeler"
+    },
+    {
+      "target": "issue",
+      "label": "platform:linux",
+      "writer": "github-actions:issue-field-labeler"
+    },
+    {
+      "target": "issue",
+      "label": "platform:macos",
+      "writer": "github-actions:issue-field-labeler"
+    },
+    {
+      "target": "issue",
+      "label": "platform:web",
+      "writer": "github-actions:issue-field-labeler"
+    },
+    {
+      "target": "issue",
+      "label": "platform:windows",
+      "writer": "github-actions:issue-field-labeler"
+    },
+    {
+      "target": "issue",
+      "label": "priority:p0",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "priority:p1",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "priority:p2",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "priority:p3",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "resolution:duplicate",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "resolution:invalid",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "resolution:wontfix",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "status:blocked",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "status:in-progress",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "status:needs-info",
+      "writer": "dosu"
+    },
+    {
+      "target": "issue",
+      "label": "status:needs-review",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "status:ready",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "issue",
+      "label": "status:stale",
+      "writer": "dosu"
+    },
+    {
+      "target": "issue",
+      "label": "type:bug",
+      "writer": "github:issue-form"
+    },
+    {
+      "target": "issue",
+      "label": "type:design-rfc",
+      "writer": "github:issue-form"
+    },
+    {
+      "target": "issue",
+      "label": "type:docs",
+      "writer": "github:issue-form"
+    },
+    {
+      "target": "issue",
+      "label": "type:feature",
+      "writer": "github:issue-form"
+    },
+    {
+      "target": "issue",
+      "label": "type:research",
+      "writer": "github:issue-form"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:astrbot",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:automation",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:code",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:dependencies",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:docs",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:governance",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:release",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:security",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "area:web",
+      "writer": "github-actions:labeler"
+    },
+    {
+      "target": "pull_request",
+      "label": "autorelease:pending",
+      "writer": "release-please"
+    },
+    {
+      "target": "pull_request",
+      "label": "autorelease:tagged",
+      "writer": "release-please"
+    },
+    {
+      "target": "pull_request",
+      "label": "compat:backward-compatible",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "compat:breaking",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "dependencies",
+      "writer": "renovate"
+    },
+    {
+      "target": "pull_request",
+      "label": "platform:astrbot",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "platform:linux",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "platform:macos",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "platform:web",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "platform:windows",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "priority:p0",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "priority:p1",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "priority:p2",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "priority:p3",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "release:major",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "release:minor",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "release:patch",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "release:skip",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "security-update",
+      "writer": "dependabot"
+    },
+    {
+      "target": "pull_request",
+      "label": "size:l",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "size:m",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "size:s",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "size:xl",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "size:xs",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "status:blocked",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "status:in-progress",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "status:needs-info",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "status:needs-review",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "status:ready",
+      "writer": "human:maintainer"
+    },
+    {
+      "target": "pull_request",
+      "label": "status:stale",
+      "writer": "dosu"
+    },
+    {
+      "target": "pull_request",
+      "label": "type:bug",
+      "writer": "github-actions:semantic-pr"
+    },
+    {
+      "target": "pull_request",
+      "label": "type:design-rfc",
+      "writer": "github-actions:semantic-pr"
+    },
+    {
+      "target": "pull_request",
+      "label": "type:docs",
+      "writer": "github-actions:semantic-pr"
+    },
+    {
+      "target": "pull_request",
+      "label": "type:feature",
+      "writer": "github-actions:semantic-pr"
+    },
+    {
+      "target": "pull_request",
+      "label": "type:research",
+      "writer": "github-actions:semantic-pr"
+    }
+  ]
+}
