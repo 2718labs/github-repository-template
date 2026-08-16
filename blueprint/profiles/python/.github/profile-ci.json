@@ -1,0 +1,37 @@
+{
+  "artifact_patterns": [
+    "dist/*.tar.gz",
+    "dist/*.whl"
+  ],
+  "commands": [
+    [
+      "uv",
+      "sync",
+      "--locked",
+      "--all-groups"
+    ],
+    [
+      "uv",
+      "run",
+      "ruff",
+      "check",
+      "."
+    ],
+    [
+      "uv",
+      "run",
+      "pyright"
+    ],
+    [
+      "uv",
+      "run",
+      "pytest",
+      "-q"
+    ],
+    [
+      "uv",
+      "build"
+    ]
+  ],
+  "schema_version": 1
+}
