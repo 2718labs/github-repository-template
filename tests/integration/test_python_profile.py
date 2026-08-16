@@ -46,6 +46,28 @@ def test_python_profile_generates_a_locked_checked_and_buildable_project(tmp_pat
     assert (target / "src" / "python_profile_fixture" / "__init__.py").is_file()
     assert (target / "tests" / "test_smoke.py").is_file()
 
+    public_contract = _run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; "
+                "sys.path.insert(0, sys.argv[1]); "
+                "import python_profile_fixture as package; "
+                "print(json.dumps({'docstring': package.__doc__, "
+                "'version': package.__version__, 'hello': package.hello()}))"
+            ),
+            str(target / "src"),
+        ],
+        cwd=target,
+    )
+    assert public_contract.returncode == 0, public_contract.stderr
+    assert json.loads(public_contract.stdout) == {
+        "docstring": "Python Profile Fixture public package.",
+        "version": "0.1.0",
+        "hello": "Hello from Python Profile Fixture!",
+    }
+
     profile_ci = json.loads((target / ".github" / "profile-ci.json").read_text(encoding="utf-8"))
     assert profile_ci == {
         "artifact_patterns": ["dist/*.tar.gz", "dist/*.whl"],
