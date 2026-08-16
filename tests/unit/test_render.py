@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -17,7 +18,13 @@ from template_tools.models import (
     ProfileSpec,
     TemplateManifest,
 )
-from template_tools.render import TOKEN_PATTERN, RenderPlan, materialize, plan_render
+from template_tools.render import (
+    TOKEN_PATTERN,
+    PlannedState,
+    RenderPlan,
+    materialize,
+    plan_render,
+)
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "render"
 
@@ -98,6 +105,10 @@ def _request(*, profile: str = "python", packs: tuple[str, ...] = ()) -> Generat
 
 def _contents(plan: RenderPlan) -> dict[str, bytes]:
     return {item.output_path.as_posix(): item.rendered_bytes for item in plan.files}
+
+
+def _state(payload: bytes = b'{"schema_version":1}\n') -> PlannedState:
+    return PlannedState(rendered_bytes=payload, sha256=hashlib.sha256(payload).hexdigest())
 
 
 def test_token_pattern_contract_is_exact() -> None:
@@ -234,6 +245,52 @@ def test_rejects_stale_removal_and_unknown_policy_layer(tmp_path: Path) -> None:
         plan_render(unknown, _request(), tmp_path)
 
 
+def test_rejects_profile_pack_layer_id_collision_before_policy_resolution(tmp_path: Path) -> None:
+    (tmp_path / "blueprint/core").mkdir(parents=True)
+    (tmp_path / "blueprint/profiles/shared").mkdir(parents=True)
+    (tmp_path / "blueprint/packs/shared").mkdir(parents=True)
+    manifest = _manifest(
+        tmp_path,
+        profiles={"shared": (("blueprint/profiles/shared",), ())},
+        packs={"SHARED": ("blueprint/packs/shared",)},
+        allowed_overrides={"shared": ("README.md",)},
+    )
+
+    with pytest.raises(RenderError, match="ambiguous layer id"):
+        plan_render(manifest, _request(profile="shared"), tmp_path)
+
+
+@pytest.mark.parametrize("category", ("profile", "pack"))
+def test_rejects_reserved_core_layer_id_in_every_manifest_namespace(
+    tmp_path: Path, category: str
+) -> None:
+    (tmp_path / "blueprint/core").mkdir(parents=True)
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    profiles = {"python": (("blueprint/profiles/python",), ())}
+    packs: dict[str, tuple[str, ...]] = {}
+    if category == "profile":
+        (tmp_path / "blueprint/profiles/core-profile").mkdir(parents=True)
+        profiles = {"Core": (("blueprint/profiles/core-profile",), ())}
+    else:
+        (tmp_path / "blueprint/packs/core-pack").mkdir(parents=True)
+        packs = {"CORE": ("blueprint/packs/core-pack",)}
+    manifest = _manifest(tmp_path, profiles=profiles, packs=packs)
+
+    with pytest.raises(RenderError, match="reserved layer id"):
+        selected = "core" if category == "profile" else "python"
+        plan_render(manifest, _request(profile=selected), tmp_path)
+
+
+def test_rejects_non_ascii_layer_id_before_selection_or_policy_resolution(tmp_path: Path) -> None:
+    (tmp_path / "blueprint/core").mkdir(parents=True)
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    (tmp_path / "blueprint/packs/unicode").mkdir(parents=True)
+    manifest = _manifest(tmp_path, packs={"fün": ("blueprint/packs/unicode",)})
+
+    with pytest.raises(RenderError, match="layer id must use ASCII"):
+        plan_render(manifest, _request(), tmp_path)
+
+
 @pytest.mark.parametrize(
     ("profile", "packs", "match"),
     (("ghost", (), "unknown profile"), ("python", ("ghost",), "unknown pack")),
@@ -357,17 +414,40 @@ def test_non_executable_permission_bits_are_canonical_in_mode_and_digest(tmp_pat
     assert plans[0].tree_sha256 == plans[1].tree_sha256
 
 
-def test_materialize_writes_state_last_and_publishes_existing_empty_target(
+def test_rejects_static_blueprint_state_placeholder(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    _write(
+        tmp_path / "blueprint/core/.2718lab/template-state.json",
+        '{"schema_version": 1}\n',
+    )
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+
+    with pytest.raises(RenderError, match="reserved state path"):
+        plan_render(_manifest(tmp_path), _request(), tmp_path)
+
+
+def test_attached_state_payload_does_not_change_ordinary_files_or_tree_digest(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+
+    first = replace(plan, state=_state(b'{"revision":1}\n'))
+    second = replace(plan, state=_state(b'{"revision":2}\n'))
+
+    assert first.files == second.files == plan.files
+    assert first.tree_sha256 == second.tree_sha256 == plan.tree_sha256
+    assert first.state != second.state
+
+
+def test_materialize_writes_attached_state_last_and_publishes_existing_empty_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write(tmp_path / "template/blueprint/core/a.txt", "a")
-    _write(
-        tmp_path / "template/blueprint/core/.2718lab/template-state.json",
-        '{"schema_version": 1}\n',
-    )
     (tmp_path / "template/blueprint/profiles/python").mkdir(parents=True)
     root = tmp_path / "template"
-    plan = plan_render(_manifest(root), _request(), root)
+    plan = replace(plan_render(_manifest(root), _request(), root), state=_state())
     target = tmp_path / "generated"
     target.mkdir()
     writes: list[str] = []
@@ -382,8 +462,53 @@ def test_materialize_writes_state_last_and_publishes_existing_empty_target(
     materialize(plan, target)
 
     assert (target / "a.txt").read_bytes() == b"a"
-    assert (target / ".2718lab/template-state.json").is_file()
+    state_path = target / ".2718lab/template-state.json"
+    assert state_path.is_file()
+    if os.name != "nt":
+        assert state_path.stat().st_mode & 0o777 == 0o644
     assert writes[-1].endswith(".2718lab/template-state.json")
+
+
+def test_bad_state_payload_hash_leaves_target_absent_without_staging(tmp_path: Path) -> None:
+    root = tmp_path / "template"
+    _write(root / "blueprint/core/a.txt", "a")
+    (root / "blueprint/profiles/python").mkdir(parents=True)
+    plan = replace(
+        plan_render(_manifest(root), _request(), root),
+        state=PlannedState(rendered_bytes=b"state\n", sha256="0" * 64),
+    )
+    target = tmp_path / "generated"
+    target.mkdir()
+
+    with pytest.raises(RenderError, match="state payload hash mismatch"):
+        materialize(plan, target)
+
+    assert not target.exists()
+    assert list(tmp_path.glob(".generated.2718lab-*")) == []
+
+
+def test_corrupt_state_write_cleans_staging_and_leaves_target_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "template"
+    _write(root / "blueprint/core/a.txt", "a")
+    (root / "blueprint/profiles/python").mkdir(parents=True)
+    plan = replace(plan_render(_manifest(root), _request(), root), state=_state())
+    target = tmp_path / "generated"
+    original_write_bytes = Path.write_bytes
+
+    def corrupt_state_write(path: Path, data: bytes) -> int:
+        if path.as_posix().endswith("/.2718lab/template-state.json"):
+            data += b"corrupt"
+        return original_write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", corrupt_state_write)
+
+    with pytest.raises(RenderError, match="written state hash mismatch"):
+        materialize(plan, target)
+
+    assert not target.exists()
+    assert list(tmp_path.glob(".generated.2718lab-*")) == []
 
 
 def test_materialize_cleans_staging_and_leaves_target_absent_on_hash_failure(
