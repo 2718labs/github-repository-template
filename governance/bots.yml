@@ -1,0 +1,663 @@
+{
+  "schema_version": 1,
+  "components": [
+    {
+      "id": "all-contributors",
+      "writer_id": "all-contributors",
+      "kind": "external_app",
+      "provider": "All Contributors",
+      "purpose": "Update contributor acknowledgement files only after an explicit maintainer command.",
+      "documentation_url": "https://allcontributors.org/en/bot/usage/",
+      "install_url": "https://github.com/apps/allcontributors",
+      "requested_permissions": {
+        "contents": "write",
+        "issues": "write",
+        "metadata": "read",
+        "pull_requests": "write"
+      },
+      "owned_labels": [],
+      "owned_functions": [
+        "maintainer_command_contributor_file_update"
+      ],
+      "configuration_constraints": [
+        "explicit_maintainer_command_required",
+        "generated_pull_request_requires_human_review"
+      ],
+      "fallback": "Maintainers update contributor files manually.",
+      "verification_steps": [
+        "administrator_installation_confirmed",
+        "permission_probe_matches_manifest"
+      ],
+      "billing_class": "free-provider-service",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending",
+      "forbidden_authorities": [
+        "automatic_contributor_inference",
+        "merge_pull_request",
+        "uncommanded_file_write"
+      ]
+    },
+    {
+      "id": "dco",
+      "writer_id": "dco",
+      "kind": "external_app",
+      "provider": "DCO",
+      "purpose": "Report Developer Certificate of Origin sign-off as a status check.",
+      "documentation_url": "https://github.com/apps/dco",
+      "install_url": "https://github.com/apps/dco",
+      "requested_permissions": {
+        "checks": "write",
+        "contents": "read",
+        "metadata": "read",
+        "pull_requests": "read",
+        "statuses": "write"
+      },
+      "owned_labels": [],
+      "owned_functions": [
+        "dco_signoff_status"
+      ],
+      "configuration_constraints": [
+        "check_result_only",
+        "required_status_context_is_DCO"
+      ],
+      "fallback": "Maintainers verify Signed-off-by trailers and block merge manually.",
+      "verification_steps": [
+        "administrator_installation_confirmed",
+        "permission_probe_matches_manifest"
+      ],
+      "billing_class": "free-provider-service",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending",
+      "forbidden_authorities": [
+        "code_write",
+        "merge_pull_request",
+        "pull_request_comment"
+      ]
+    },
+    {
+      "id": "dependabot",
+      "writer_id": "dependabot",
+      "kind": "github_native",
+      "provider": "GitHub",
+      "purpose": "Report dependency alerts and create security update pull requests.",
+      "documentation_url": "https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-security-updates",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "write",
+        "issues": "write",
+        "pull_requests": "write",
+        "security_events": "read"
+      },
+      "owned_labels": [
+        {
+          "target": "pull_request",
+          "label": "security-update"
+        }
+      ],
+      "owned_functions": [
+        "dependency_alerts",
+        "security_update_pull_requests"
+      ],
+      "configuration_constraints": [
+        "security_updates_enabled",
+        "version_updates_disabled"
+      ],
+      "fallback": "Maintainers triage alerts and prepare security updates manually.",
+      "verification_steps": [
+        "dependabot_alerts_enabled",
+        "security_update_pull_request_uses_owned_label"
+      ],
+      "billing_class": "github-included",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "merge_pull_request",
+        "nonsecurity_version_updates",
+        "production_publish"
+      ]
+    },
+    {
+      "id": "dosu",
+      "writer_id": "dosu",
+      "kind": "external_app",
+      "provider": "Dosu",
+      "purpose": "Answer questions, manage owned triage and size labels, comment on documentation drift, handle issue staleness, and record votes.",
+      "documentation_url": "https://app.dosu.dev/9affd04a-e6a9-452c-b927-c639e979994c/documents/222de567-e12f-499d-a153-0b7a05c0faf4",
+      "install_url": "https://github.com/apps/dosubot/installations/new",
+      "requested_permissions": {
+        "actions": "read",
+        "administration": "read",
+        "checks": "read",
+        "commit_statuses": "read",
+        "contents": "read",
+        "discussions": "write",
+        "issues": "write",
+        "metadata": "read",
+        "pull_requests": "write"
+      },
+      "owned_labels": [
+        {
+          "target": "issue",
+          "label": "status:needs-info"
+        },
+        {
+          "target": "issue",
+          "label": "status:stale"
+        },
+        {
+          "target": "pull_request",
+          "label": "size:l"
+        },
+        {
+          "target": "pull_request",
+          "label": "size:m"
+        },
+        {
+          "target": "pull_request",
+          "label": "size:s"
+        },
+        {
+          "target": "pull_request",
+          "label": "size:xl"
+        },
+        {
+          "target": "pull_request",
+          "label": "size:xs"
+        },
+        {
+          "target": "pull_request",
+          "label": "status:needs-info"
+        },
+        {
+          "target": "pull_request",
+          "label": "status:stale"
+        }
+      ],
+      "owned_functions": [
+        "documentation_drift_comments",
+        "issue_q_and_a_comments",
+        "issue_stale_handling",
+        "issue_voting_reactions"
+      ],
+      "configuration_constraints": [
+        "documentation_changes_are_comment_only",
+        "issue_stale_handling_only",
+        "owned_labels_only",
+        "pull_requests_never_closed_for_inactivity"
+      ],
+      "fallback": "Maintainers answer questions, apply owned labels, and review documentation drift manually.",
+      "verification_steps": [
+        "administrator_installation_confirmed",
+        "permission_probe_matches_manifest"
+      ],
+      "billing_class": "provider-account-required",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending",
+      "forbidden_authorities": [
+        "billing_change",
+        "close_pull_request",
+        "code_write",
+        "merge_pull_request",
+        "release_management",
+        "repository_settings"
+      ]
+    },
+    {
+      "id": "fun-quality-bot",
+      "writer_id": "fun-quality-bot",
+      "kind": "repository_workflow",
+      "provider": "2718lab",
+      "purpose": "Maintain one marker-delimited, nonblocking pull request quality comment.",
+      "documentation_url": "https://docs.github.com/en/rest/issues/comments",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "read",
+        "issues": "write",
+        "pull_requests": "read"
+      },
+      "owned_labels": [],
+      "owned_functions": [
+        "nonblocking_marker_delimited_quality_comment"
+      ],
+      "configuration_constraints": [
+        "one_comment_updated_in_place",
+        "result_is_nonblocking"
+      ],
+      "fallback": "Omit the quality comment without changing required checks.",
+      "verification_steps": [
+        "comment_has_single_marker_pair",
+        "quality_result_is_not_required"
+      ],
+      "billing_class": "none",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "merge_pull_request",
+        "multiple_comments_per_pull_request",
+        "required_status"
+      ]
+    },
+    {
+      "id": "gemini-code-assist",
+      "writer_id": "gemini-code-assist",
+      "kind": "external_app",
+      "provider": "Google Cloud",
+      "purpose": "Post pull request summaries and advisory code review comments.",
+      "documentation_url": "https://docs.cloud.google.com/gemini/docs/code-review/review-repo-code",
+      "install_url": "https://github.com/apps/gemini-code-assist",
+      "requested_permissions": {
+        "contents": "read",
+        "issues": "write",
+        "metadata": "read",
+        "pull_requests": "write"
+      },
+      "owned_labels": [],
+      "owned_functions": [
+        "advisory_pull_request_review",
+        "pull_request_summary"
+      ],
+      "configuration_constraints": [
+        "advisory_only",
+        "cannot_satisfy_human_approval",
+        "suggestions_require_human_acceptance"
+      ],
+      "fallback": "Human reviewers provide summaries and review comments.",
+      "verification_steps": [
+        "administrator_installation_confirmed",
+        "permission_probe_matches_manifest"
+      ],
+      "billing_class": "provider-account-required",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending",
+      "forbidden_authorities": [
+        "billing_change",
+        "code_write",
+        "human_approval",
+        "merge_pull_request",
+        "repository_settings"
+      ]
+    },
+    {
+      "id": "github-actions-labeler",
+      "writer_id": "github-actions:labeler",
+      "kind": "github_action",
+      "provider": "GitHub",
+      "purpose": "Apply owned area labels to pull requests from changed paths.",
+      "documentation_url": "https://github.com/actions/labeler",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "read",
+        "pull_requests": "write"
+      },
+      "owned_labels": [
+        {
+          "target": "pull_request",
+          "label": "area:astrbot"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:automation"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:code"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:dependencies"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:docs"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:governance"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:release"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:security"
+        },
+        {
+          "target": "pull_request",
+          "label": "area:web"
+        }
+      ],
+      "owned_functions": [
+        "pull_request_area_classification"
+      ],
+      "configuration_constraints": [
+        "existing_labels_only",
+        "pull_request_event_only"
+      ],
+      "fallback": "Maintainers apply pull request area labels manually.",
+      "verification_steps": [
+        "only_owned_area_labels_are_written",
+        "pull_request_target_is_absent"
+      ],
+      "billing_class": "github-included",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "issue_labeling",
+        "label_creation",
+        "pull_request_close"
+      ]
+    },
+    {
+      "id": "github-issue-forms",
+      "writer_id": "github:issue-form",
+      "kind": "github_native",
+      "provider": "GitHub",
+      "purpose": "Apply the selected issue type label from a structured Issue Form.",
+      "documentation_url": "https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms",
+      "install_url": null,
+      "requested_permissions": {
+        "issues": "write",
+        "metadata": "read"
+      },
+      "owned_labels": [
+        {
+          "target": "issue",
+          "label": "type:bug"
+        },
+        {
+          "target": "issue",
+          "label": "type:design-rfc"
+        },
+        {
+          "target": "issue",
+          "label": "type:docs"
+        },
+        {
+          "target": "issue",
+          "label": "type:feature"
+        },
+        {
+          "target": "issue",
+          "label": "type:research"
+        }
+      ],
+      "owned_functions": [
+        "issue_type_classification"
+      ],
+      "configuration_constraints": [
+        "declared_issue_form_label_only",
+        "preexisting_labels_required"
+      ],
+      "fallback": "Maintainers apply the issue type label manually.",
+      "verification_steps": [
+        "each_issue_form_has_one_owned_type_label"
+      ],
+      "billing_class": "github-included",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "pull_request_labeling",
+        "type_label_inference"
+      ]
+    },
+    {
+      "id": "github-native-security",
+      "writer_id": "github-native-security",
+      "kind": "github_native",
+      "provider": "GitHub",
+      "purpose": "Provide code scanning, secret scanning, push protection, and dependency review findings.",
+      "documentation_url": "https://docs.github.com/en/code-security/getting-started/github-security-features",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "read",
+        "security_events": "write"
+      },
+      "owned_labels": [],
+      "owned_functions": [
+        "code_scanning",
+        "dependency_review",
+        "push_protection",
+        "secret_scanning"
+      ],
+      "configuration_constraints": [
+        "findings_only",
+        "plan_gated_features_report_unavailable"
+      ],
+      "fallback": "Maintainers run local security review and report unavailable platform features.",
+      "verification_steps": [
+        "code_scanning_present",
+        "dependency_review_present",
+        "push_protection_present",
+        "secret_scanning_present"
+      ],
+      "billing_class": "github-plan-dependent",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "code_write",
+        "merge_pull_request",
+        "repository_settings_outside_security"
+      ]
+    },
+    {
+      "id": "issue-field-labeler",
+      "writer_id": "github-actions:issue-field-labeler",
+      "kind": "repository_workflow",
+      "provider": "2718lab",
+      "purpose": "Parse the structured issue platform field and apply one owned platform label.",
+      "documentation_url": "https://docs.github.com/en/actions/tutorials/manage-your-work/add-labels-to-issues",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "read",
+        "issues": "write"
+      },
+      "owned_labels": [
+        {
+          "target": "issue",
+          "label": "platform:astrbot"
+        },
+        {
+          "target": "issue",
+          "label": "platform:linux"
+        },
+        {
+          "target": "issue",
+          "label": "platform:macos"
+        },
+        {
+          "target": "issue",
+          "label": "platform:web"
+        },
+        {
+          "target": "issue",
+          "label": "platform:windows"
+        }
+      ],
+      "owned_functions": [
+        "structured_issue_platform_classification"
+      ],
+      "configuration_constraints": [
+        "structured_platform_field_only",
+        "unknown_platform_writes_no_label"
+      ],
+      "fallback": "Maintainers apply the issue platform label manually.",
+      "verification_steps": [
+        "only_owned_issue_platform_labels_are_written"
+      ],
+      "billing_class": "none",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "pull_request_labeling",
+        "unstructured_text_inference"
+      ]
+    },
+    {
+      "id": "release-please",
+      "writer_id": "release-please",
+      "kind": "github_action",
+      "provider": "Google",
+      "purpose": "Prepare release candidate pull requests, changelog updates, and owned autorelease labels.",
+      "documentation_url": "https://github.com/googleapis/release-please/blob/main/docs/design.md",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "write",
+        "issues": "write",
+        "pull_requests": "write"
+      },
+      "owned_labels": [
+        {
+          "target": "pull_request",
+          "label": "autorelease:pending"
+        },
+        {
+          "target": "pull_request",
+          "label": "autorelease:tagged"
+        }
+      ],
+      "owned_functions": [
+        "release_candidate_pull_request",
+        "release_changelog_update"
+      ],
+      "configuration_constraints": [
+        "human_merge_required",
+        "production_publish_disabled"
+      ],
+      "fallback": "Maintainers prepare the version and changelog pull request manually.",
+      "verification_steps": [
+        "autorelease_labels_match_manifest",
+        "production_publish_is_absent"
+      ],
+      "billing_class": "none",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "merge_pull_request",
+        "production_publish",
+        "repository_settings"
+      ]
+    },
+    {
+      "id": "renovate",
+      "writer_id": "renovate",
+      "kind": "external_app",
+      "provider": "Mend",
+      "purpose": "Create scheduled dependency and GitHub Action update pull requests.",
+      "documentation_url": "https://docs.renovatebot.com/security-and-permissions/",
+      "install_url": "https://github.com/apps/renovate",
+      "requested_permissions": {
+        "administration": "read",
+        "checks": "write",
+        "commit_statuses": "write",
+        "contents": "write",
+        "dependabot_alerts": "read",
+        "issues": "write",
+        "members": "read",
+        "metadata": "read",
+        "pull_requests": "write",
+        "workflows": "write"
+      },
+      "owned_labels": [
+        {
+          "target": "pull_request",
+          "label": "dependencies"
+        }
+      ],
+      "owned_functions": [
+        "github_action_updates",
+        "scheduled_dependency_updates"
+      ],
+      "configuration_constraints": [
+        "automerge_disabled",
+        "vulnerability_alert_handling_disabled"
+      ],
+      "fallback": "Maintainers prepare dependency update pull requests manually.",
+      "verification_steps": [
+        "administrator_installation_confirmed",
+        "permission_probe_matches_manifest"
+      ],
+      "billing_class": "free-provider-service",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending",
+      "forbidden_authorities": [
+        "merge_pull_request",
+        "production_publish",
+        "vulnerability_alert_handling"
+      ]
+    },
+    {
+      "id": "semantic-pr-classifier",
+      "writer_id": "github-actions:semantic-pr",
+      "kind": "repository_workflow",
+      "provider": "2718lab",
+      "purpose": "Apply one owned pull request type label from a validated Conventional Commit title.",
+      "documentation_url": "https://docs.github.com/en/actions",
+      "install_url": null,
+      "requested_permissions": {
+        "contents": "read",
+        "issues": "write",
+        "pull_requests": "read"
+      },
+      "owned_labels": [
+        {
+          "target": "pull_request",
+          "label": "type:bug"
+        },
+        {
+          "target": "pull_request",
+          "label": "type:design-rfc"
+        },
+        {
+          "target": "pull_request",
+          "label": "type:docs"
+        },
+        {
+          "target": "pull_request",
+          "label": "type:feature"
+        },
+        {
+          "target": "pull_request",
+          "label": "type:research"
+        }
+      ],
+      "owned_functions": [
+        "validated_conventional_title_classification"
+      ],
+      "configuration_constraints": [
+        "conventional_title_must_validate",
+        "one_owned_type_label_only"
+      ],
+      "fallback": "Maintainers classify the pull request type manually.",
+      "verification_steps": [
+        "invalid_titles_write_no_label",
+        "only_owned_pull_request_type_labels_are_written"
+      ],
+      "billing_class": "none",
+      "configured_by_default": true,
+      "installed_by_ordinary_apply": false,
+      "acceptance_state": "pending_remote_verification",
+      "forbidden_authorities": [
+        "issue_labeling",
+        "pull_request_close"
+      ]
+    }
+  ],
+  "local_verification_commands": [
+    "uv run pytest tests/unit/test_governance_contracts.py -q",
+    "uv run pyright tests/unit/test_governance_contracts.py",
+    "uv run ruff check tests/unit/test_governance_contracts.py"
+  ]
+}
