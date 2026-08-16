@@ -1,0 +1,10 @@
+{
+  "commit": "5bf6d9610255540bfbee6890765a616042bf1e11",
+  "licenses": {
+    "AGPL-3.0-only": "d8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee",
+    "Apache-2.0": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+    "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+  },
+  "repository": "https://github.com/spdx/license-list-data",
+  "schema_version": 1
+}
