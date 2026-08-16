@@ -1,6 +1,7 @@
 """Contract tests for strict JSON-compatible template manifests."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -33,7 +34,12 @@ def write_manifest(tmp_path: Path, payload: dict[str, object] | None = None) -> 
     ):
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("fixture\n", encoding="utf-8")
+        content = (
+            '{"schema_version":1,"actions":{}}\n'
+            if relative.endswith("actions.lock.json")
+            else "fixture\n"
+        )
+        path.write_text(content, encoding="utf-8")
     manifest_path = tmp_path / "template.yaml"
     manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
     return manifest_path
@@ -92,6 +98,22 @@ def test_rejects_non_json_syntax(tmp_path: Path) -> None:
     assert_invalid(manifest_path)
 
 
+@pytest.mark.parametrize("kind", ("missing", "invalid_json"))
+def test_parse_failure_does_not_leak_absolute_paths(tmp_path: Path, kind: str) -> None:
+    manifest_path = tmp_path / "private" / "template.yaml"
+    if kind == "invalid_json":
+        manifest_path.parent.mkdir()
+        manifest_path.write_text("profiles: {}\n", encoding="utf-8")
+
+    with pytest.raises(ManifestError, match=r"^MANIFEST_INVALID:") as error:
+        load_manifest(manifest_path)
+
+    message = str(error.value)
+    assert str(manifest_path.parent) not in message
+    assert str(tmp_path) not in message
+    assert manifest_path.name in message
+
+
 def test_rejects_bool_as_schema_version(tmp_path: Path) -> None:
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
     payload["schema_version"] = True
@@ -126,6 +148,81 @@ def test_rejects_missing_declared_file(tmp_path: Path, missing: str) -> None:
     assert_invalid(manifest_path)
 
 
+@pytest.mark.parametrize("field", ("layer", "license", "action_lock_directory", "action_lock_type"))
+def test_rejects_declared_paths_with_the_wrong_type(tmp_path: Path, field: str) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if field == "layer":
+        payload["profiles"]["python"]["layers"] = [True]
+    elif field == "license":
+        payload["licenses"]["MIT"] = ["blueprint/licenses/MIT.txt"]
+    elif field == "action_lock_directory":
+        payload["action_lock"] = "governance"
+    else:
+        payload["action_lock"] = ["governance/actions.lock.json"]
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_manifest_nested_configuration_is_deeply_immutable(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["allowed_overrides"] = {"nested": {"items": ["fixed"]}}
+    payload["removals"] = {"nested": [{"path": "fixed"}]}
+
+    manifest = load_manifest(write_manifest(tmp_path, payload))
+    overrides = cast(Mapping[str, object], manifest.allowed_overrides)
+    nested_override = cast(Mapping[str, object], overrides["nested"])
+    override_items = cast(tuple[object, ...], nested_override["items"])
+    removals = cast(Mapping[str, object], manifest.removals)
+    removal_items = cast(tuple[object, ...], removals["nested"])
+    nested_removal = cast(Mapping[str, object], removal_items[0])
+
+    with pytest.raises(TypeError):
+        overrides["new"] = "value"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        nested_override["new"] = "value"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        override_items[0] = "changed"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        nested_removal["path"] = "changed"  # type: ignore[index]
+    assert override_items == ("fixed",)
+    assert nested_removal["path"] == "fixed"
+
+
+def test_handles_a_deep_profile_chain_without_recursion(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    profiles: dict[str, object] = {}
+    for index in reversed(range(1100)):
+        name = f"profile-{index}"
+        parents = [] if index == 0 else [f"profile-{index - 1}"]
+        profiles[name] = {"layers": ["blueprint/profiles/python"], "extends": parents}
+    payload["profiles"] = profiles
+
+    manifest = load_manifest(write_manifest(tmp_path, payload))
+
+    assert len(manifest.layers_for("profile-1099")) == 1
+
+
+def test_resolves_diamond_inheritance_in_parent_declaration_order(tmp_path: Path) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    for name in ("root", "left", "right", "top"):
+        (tmp_path / "blueprint" / "profiles" / name).mkdir(parents=True, exist_ok=True)
+    payload["profiles"] = {
+        "root": {"layers": ["blueprint/profiles/root"], "extends": []},
+        "left": {"layers": ["blueprint/profiles/left"], "extends": ["root"]},
+        "right": {"layers": ["blueprint/profiles/right"], "extends": ["root"]},
+        "top": {"layers": ["blueprint/profiles/top"], "extends": ["left", "right"]},
+    }
+
+    manifest = load_manifest(write_manifest(tmp_path, payload))
+
+    assert tuple(layer.path.name for layer in manifest.layers_for("top")) == (
+        "root",
+        "left",
+        "right",
+        "top",
+    )
+
+
 def test_generation_request_normalizes_generation_inputs() -> None:
     request = GenerationRequest(
         profile=" Python ",
@@ -147,6 +244,59 @@ def test_generation_request_normalizes_generation_inputs() -> None:
 def test_generation_request_rejects_non_string_profile() -> None:
     with pytest.raises(ValueError, match="profile"):
         GenerationRequest(profile=cast(str, 1), repository_name="example-project")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("profile", cast(str, "")),
+        ("repository_name", cast(str, "")),
+        ("license", cast(str, "")),
+        ("license", cast(str, 1)),
+        ("packs", cast(tuple[str, ...], "fun")),
+        ("packs", cast(tuple[str, ...], (1,))),
+    ),
+)
+def test_generation_request_rejects_wrong_type_or_empty_required_input(
+    field: str, value: object
+) -> None:
+    arguments: dict[str, object] = {"profile": "python", "repository_name": "example-project"}
+    arguments[field] = value
+
+    with pytest.raises(ValueError):
+        GenerationRequest(**cast(object, arguments))  # type: ignore[arg-type]
+
+
+def test_generation_request_rejects_explicit_empty_package_import() -> None:
+    with pytest.raises(ValueError, match="package_import"):
+        GenerationRequest(profile="python", repository_name="example-project", package_import="")
+
+
+@pytest.mark.parametrize("field", ("repository_name", "package_import"))
+def test_generation_request_rejects_non_ascii_identifiers(field: str) -> None:
+    arguments: dict[str, object] = {
+        "profile": "python",
+        "repository_name": "example-project",
+        "package_import": "example_project",
+    }
+    arguments[field] = "café"
+
+    with pytest.raises(ValueError):
+        GenerationRequest(**cast(object, arguments))  # type: ignore[arg-type]
+
+
+def test_generation_request_preserves_unicode_display_name_and_description() -> None:
+    request = GenerationRequest(
+        profile="python",
+        repository_name="example-project",
+        display_name="示例 Café",
+        description="面向研究者的 Café 工具",
+        packs=["fun"],
+    )
+
+    assert request.display_name == "示例 Café"
+    assert request.description == "面向研究者的 Café 工具"
+    assert request.packs == ("fun",)
 
 
 def test_rejects_casefold_duplicate_default_packs(tmp_path: Path) -> None:

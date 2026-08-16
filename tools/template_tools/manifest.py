@@ -91,21 +91,34 @@ def _unique_casefold_values(values: tuple[str, ...], label: str) -> None:
         seen.add(canonical)
 
 
+def _deep_freeze(value: object) -> object:
+    if isinstance(value, dict):
+        mapping = cast(dict[str, object], value)
+        return MappingProxyType({key: _deep_freeze(item) for key, item in mapping.items()})
+    if isinstance(value, (list, tuple)):
+        values = cast(list[object] | tuple[object, ...], value)
+        return tuple(_deep_freeze(item) for item in values)
+    return value
+
+
 def _reference_path(repository_root: Path, value: object, label: str, *, directory: bool) -> Path:
     relative = _string(value, label)
     candidate = Path(relative)
     if candidate.is_absolute():
         raise _invalid(f"{label} must be relative to the manifest root")
-    resolved = (repository_root / candidate).resolve(strict=False)
     try:
+        resolved = (repository_root / candidate).resolve(strict=False)
         resolved.relative_to(repository_root)
-    except ValueError as error:
-        raise _invalid(f"{label} escapes the manifest root") from error
-    if not resolved.exists():
+        exists = resolved.exists()
+        is_directory = resolved.is_dir()
+        is_file = resolved.is_file()
+    except (OSError, ValueError):
+        raise _invalid(f"{label} cannot be inspected") from None
+    if not exists:
         raise _invalid(f"{label} does not exist: {relative}")
-    if directory and not resolved.is_dir():
+    if directory and not is_directory:
         raise _invalid(f"{label} must reference a directory: {relative}")
-    if not directory and not resolved.is_file():
+    if not directory and not is_file:
         raise _invalid(f"{label} must reference a file: {relative}")
     return resolved
 
@@ -150,22 +163,32 @@ def _parse_packs(repository_root: Path, raw_packs: object) -> Mapping[str, PackS
 
 def _validate_profile_graph(profiles: Mapping[str, ProfileSpec]) -> None:
     state: dict[str, int] = {}
-
-    def visit(name: str) -> None:
-        current = state.get(name, 0)
-        if current == 1:
-            raise _invalid(f"profile inheritance cycle reaches: {name}")
-        if current == 2:
-            return
-        state[name] = 1
-        for parent in profiles[name].extends:
-            if parent not in profiles:
-                raise _invalid(f"profiles.{name}.extends references unknown profile: {parent}")
-            visit(parent)
-        state[name] = 2
-
     for name in profiles:
-        visit(name)
+        if state.get(name, 0) == 2:
+            continue
+        stack: list[tuple[str, bool]] = [(name, False)]
+        while stack:
+            current_name, finish = stack.pop()
+            current_state = state.get(current_name, 0)
+            if finish:
+                state[current_name] = 2
+                continue
+            if current_state == 1:
+                raise _invalid(f"profile inheritance cycle reaches: {current_name}")
+            if current_state == 2:
+                continue
+            state[current_name] = 1
+            stack.append((current_name, True))
+            for parent in reversed(profiles[current_name].extends):
+                if parent not in profiles:
+                    raise _invalid(
+                        f"profiles.{current_name}.extends references unknown profile: {parent}"
+                    )
+                parent_state = state.get(parent, 0)
+                if parent_state == 1:
+                    raise _invalid(f"profile inheritance cycle reaches: {parent}")
+                if parent_state != 2:
+                    stack.append((parent, False))
 
 
 def _parse_defaults(
@@ -188,8 +211,12 @@ def load_manifest(path: Path) -> TemplateManifest:
     """Load one strict JSON-compatible YAML manifest without a YAML runtime."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise _invalid(f"cannot parse manifest {path}: {error}") from error
+    except OSError:
+        raise _invalid(f"cannot read manifest: {path.name}") from None
+    except json.JSONDecodeError as error:
+        raise _invalid(
+            f"invalid JSON in manifest {path.name}: line {error.lineno} column {error.colno}"
+        ) from None
     manifest = _mapping(raw, "manifest")
     _exact_keys(manifest, _TOP_LEVEL_KEYS, "manifest")
 
@@ -212,10 +239,11 @@ def load_manifest(path: Path) -> TemplateManifest:
         }
     )
     default_packs, default_license = _parse_defaults(manifest["defaults"], packs, licenses)
-    allowed_overrides = MappingProxyType(
-        dict(_mapping(manifest["allowed_overrides"], "allowed_overrides"))
+    allowed_overrides = cast(
+        Mapping[str, object],
+        _deep_freeze(_mapping(manifest["allowed_overrides"], "allowed_overrides")),
     )
-    removals = MappingProxyType(dict(_mapping(manifest["removals"], "removals")))
+    removals = cast(Mapping[str, object], _deep_freeze(_mapping(manifest["removals"], "removals")))
     action_lock = _reference_path(
         repository_root, manifest["action_lock"], "action_lock", directory=False
     )
