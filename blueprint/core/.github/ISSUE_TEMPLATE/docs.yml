@@ -1,0 +1,31 @@
+{
+  "name": "Documentation change",
+  "description": "Report missing, incorrect, or unclear documentation.",
+  "title": "docs: ",
+  "labels": ["type:docs"],
+  "body": [
+    {
+      "type": "input",
+      "id": "location",
+      "attributes": {"label": "Document location", "description": "Link the affected page or file."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "problem",
+      "attributes": {"label": "Problem", "description": "Explain what is missing, incorrect, or unclear."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "proposal",
+      "attributes": {"label": "Suggested correction", "description": "Describe the intended reader outcome."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "checkboxes",
+      "id": "acknowledgement",
+      "attributes": {"label": "Acknowledgement", "options": [{"label": "I searched existing issues and removed secrets and private data.", "required": true}]}
+    }
+  ]
+}

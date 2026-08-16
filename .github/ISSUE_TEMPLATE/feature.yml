@@ -1,0 +1,31 @@
+{
+  "name": "Feature request",
+  "description": "Propose a scoped capability tied to a user problem.",
+  "title": "feature: ",
+  "labels": ["type:feature"],
+  "body": [
+    {
+      "type": "textarea",
+      "id": "problem",
+      "attributes": {"label": "Problem and users", "description": "Describe the unmet need and affected users."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "proposal",
+      "attributes": {"label": "Proposed outcome", "description": "Describe behavior and acceptance evidence, not only implementation."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "alternatives",
+      "attributes": {"label": "Alternatives and tradeoffs", "description": "List considered options and compatibility costs."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "checkboxes",
+      "id": "acknowledgement",
+      "attributes": {"label": "Acknowledgement", "options": [{"label": "I searched existing issues and removed secrets and private data.", "required": true}]}
+    }
+  ]
+}

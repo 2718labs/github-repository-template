@@ -1,0 +1,11 @@
+{
+  "cff-version": "1.2.0",
+  "message": "If you use this software, please cite it using the metadata below.",
+  "title": "2718lab GitHub Repository Template",
+  "type": "software",
+  "authors": [
+    {"name": "2718lab contributors"}
+  ],
+  "repository-code": "https://github.com/2718labs/github-repository-template",
+  "license": "AGPL-3.0-only"
+}

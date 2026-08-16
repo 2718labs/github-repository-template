@@ -1,0 +1,15 @@
+{
+  "blank_issues_enabled": false,
+  "contact_links": [
+    {
+      "name": "Questions and support",
+      "url": "https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__/discussions/categories/q-a",
+      "about": "Ask usage and support questions in Discussions."
+    },
+    {
+      "name": "Security vulnerability",
+      "url": "https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__/security/advisories/new",
+      "about": "Report vulnerabilities privately."
+    }
+  ]
+}

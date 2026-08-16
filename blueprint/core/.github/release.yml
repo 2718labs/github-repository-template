@@ -1,0 +1,14 @@
+{
+  "changelog": {
+    "exclude": {"labels": ["release:skip"]},
+    "categories": [
+      {"title": "Breaking Changes", "labels": ["release:major", "compat:breaking"]},
+      {"title": "Features", "labels": ["type:feature"]},
+      {"title": "Bug Fixes", "labels": ["type:bug"]},
+      {"title": "Documentation", "labels": ["type:docs"]},
+      {"title": "Research", "labels": ["type:research"]},
+      {"title": "Dependencies", "labels": ["dependencies", "security-update"]},
+      {"title": "Other Changes", "labels": ["*"]}
+    ]
+  }
+}

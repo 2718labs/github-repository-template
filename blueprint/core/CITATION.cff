@@ -1,0 +1,11 @@
+{
+  "cff-version": "1.2.0",
+  "message": "If you use this software, please cite it using the metadata below.",
+  "title": "__2718LAB_DISPLAY_NAME__",
+  "type": "software",
+  "authors": [
+    {"name": "2718lab contributors"}
+  ],
+  "repository-code": "https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__",
+  "license": "__2718LAB_LICENSE_SPDX__"
+}

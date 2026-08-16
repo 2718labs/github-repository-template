@@ -1,0 +1,31 @@
+{
+  "name": "Research proposal",
+  "description": "Propose a falsifiable investigation with evidence boundaries.",
+  "title": "research: ",
+  "labels": ["type:research"],
+  "body": [
+    {
+      "type": "textarea",
+      "id": "question",
+      "attributes": {"label": "Research question", "description": "State a bounded, falsifiable question."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "evidence",
+      "attributes": {"label": "Existing evidence", "description": "Cite sources and identify uncertainty."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "method",
+      "attributes": {"label": "Method and acceptance", "description": "Describe data, method, risks, and decisive results."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "checkboxes",
+      "id": "acknowledgement",
+      "attributes": {"label": "Acknowledgement", "options": [{"label": "I searched existing issues and removed secrets and private data.", "required": true}]}
+    }
+  ]
+}

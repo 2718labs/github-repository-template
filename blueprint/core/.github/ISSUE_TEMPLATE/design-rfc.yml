@@ -1,0 +1,31 @@
+{
+  "name": "Design RFC",
+  "description": "Propose a cross-cutting contract or architecture decision.",
+  "title": "rfc: ",
+  "labels": ["type:design-rfc"],
+  "body": [
+    {
+      "type": "textarea",
+      "id": "context",
+      "attributes": {"label": "Context and constraints", "description": "Define the decision boundary and existing contracts."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "proposal",
+      "attributes": {"label": "Proposed decision", "description": "State interfaces, invariants, migration, and acceptance."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "tradeoffs",
+      "attributes": {"label": "Alternatives and consequences", "description": "Compare viable options and rollback paths."},
+      "validations": {"required": true}
+    },
+    {
+      "type": "checkboxes",
+      "id": "acknowledgement",
+      "attributes": {"label": "Acknowledgement", "options": [{"label": "I searched existing issues and removed secrets and private data.", "required": true}]}
+    }
+  ]
+}

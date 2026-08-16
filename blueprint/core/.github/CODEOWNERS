@@ -1,0 +1,12 @@
+# Default ownership and sensitive-path review.
+* __2718LAB_CODEOWNERS__
+/.github/CODEOWNERS __2718LAB_CODEOWNERS__
+/.github/dependabot.yml __2718LAB_CODEOWNERS__
+/.github/release.yml __2718LAB_CODEOWNERS__
+/.github/workflows/** __2718LAB_CODEOWNERS__
+/.release-please-manifest.json __2718LAB_CODEOWNERS__
+/CHANGELOG.md __2718LAB_CODEOWNERS__
+/SECURITY.md __2718LAB_CODEOWNERS__
+/governance/** __2718LAB_CODEOWNERS__
+/release-please-config.json __2718LAB_CODEOWNERS__
+/renovate.json5 __2718LAB_CODEOWNERS__

@@ -1,0 +1,7 @@
+{
+  "area:ci": [{"changed-files": {"any-glob-to-any-file": [".github/workflows/**", ".github/dependabot.yml", "renovate.json5"]}}],
+  "area:core": [{"changed-files": {"any-glob-to-any-file": ["blueprint/core/**", "tools/**", "template.yaml"]}}],
+  "area:docs": [{"changed-files": {"any-glob-to-any-file": ["**/*.md", "docs/**", "CITATION.cff"]}}],
+  "area:governance": [{"changed-files": {"any-glob-to-any-file": ["governance/**", ".github/CODEOWNERS", "SECURITY.md"]}}],
+  "area:release": [{"changed-files": {"any-glob-to-any-file": ["CHANGELOG.md", ".github/release.yml", "release-please-config.json", ".release-please-manifest.json"]}}]
+}

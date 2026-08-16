@@ -1,0 +1,12 @@
+# Default ownership and sensitive-path review.
+* @2718labs/maintainers
+/.github/CODEOWNERS @2718labs/maintainers
+/.github/dependabot.yml @2718labs/maintainers
+/.github/release.yml @2718labs/maintainers
+/.github/workflows/** @2718labs/maintainers
+/.release-please-manifest.json @2718labs/maintainers
+/CHANGELOG.md @2718labs/maintainers
+/SECURITY.md @2718labs/maintainers
+/governance/** @2718labs/maintainers
+/release-please-config.json @2718labs/maintainers
+/renovate.json5 @2718labs/maintainers

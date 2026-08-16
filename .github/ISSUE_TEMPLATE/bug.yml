@@ -1,0 +1,58 @@
+{
+  "name": "Bug report",
+  "description": "Report a reproducible defect without sensitive data.",
+  "title": "bug: ",
+  "labels": ["type:bug"],
+  "body": [
+    {
+      "type": "dropdown",
+      "id": "platform",
+      "attributes": {
+        "label": "Platform",
+        "description": "Select the environment where the defect occurs.",
+        "options": ["Windows", "Linux", "macOS", "Web", "AstrBot", "Other / not applicable"]
+      },
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "reproduction",
+      "attributes": {
+        "label": "Minimal reproduction",
+        "description": "List the smallest deterministic steps."
+      },
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "behavior",
+      "attributes": {
+        "label": "Expected and actual behavior",
+        "description": "State both outcomes and the project version."
+      },
+      "validations": {"required": true}
+    },
+    {
+      "type": "textarea",
+      "id": "logs",
+      "attributes": {
+        "label": "Redacted evidence",
+        "description": "Provide relevant logs after removing secrets and private data."
+      },
+      "validations": {"required": false}
+    },
+    {
+      "type": "checkboxes",
+      "id": "acknowledgement",
+      "attributes": {
+        "label": "Acknowledgement",
+        "options": [
+          {
+            "label": "I searched existing issues and removed secrets and private data.",
+            "required": true
+          }
+        ]
+      }
+    }
+  ]
+}
