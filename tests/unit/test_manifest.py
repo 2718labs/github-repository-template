@@ -169,10 +169,10 @@ def test_manifest_nested_configuration_is_deeply_immutable(tmp_path: Path) -> No
     payload["removals"] = {"nested": [{"path": "fixed"}]}
 
     manifest = load_manifest(write_manifest(tmp_path, payload))
-    overrides = cast(Mapping[str, object], manifest.allowed_overrides)
+    overrides = manifest.allowed_overrides
     nested_override = cast(Mapping[str, object], overrides["nested"])
     override_items = cast(tuple[object, ...], nested_override["items"])
-    removals = cast(Mapping[str, object], manifest.removals)
+    removals = manifest.removals
     removal_items = cast(tuple[object, ...], removals["nested"])
     nested_removal = cast(Mapping[str, object], removal_items[0])
 
