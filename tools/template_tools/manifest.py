@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 from collections.abc import Mapping
 from pathlib import Path
@@ -28,11 +29,17 @@ _TOP_LEVEL_KEYS = frozenset(
         "allowed_overrides",
         "removals",
         "action_lock",
+        "tokens",
+        "text_extensions",
+        "binary_extensions",
     }
 )
-_PROFILE_KEYS = frozenset({"layers", "extends", "contains_astrbot_derivative"})
+_PROFILE_KEYS = frozenset({"layers", "extends", "contains_astrbot_derivative", "check_command"})
 _PACK_KEYS = frozenset({"layers"})
 _DEFAULT_KEYS = frozenset({"packs", "license"})
+_TOKEN = re.compile(r"__2718LAB_[A-Z0-9_]+__\Z")
+_EXTENSION = re.compile(r"\.[a-z0-9][a-z0-9.-]*\Z")
+_CHECK_ARGUMENT = re.compile(r"[A-Za-z0-9._/@+=,:-]+\Z")
 
 
 class _DuplicateExactKeyError(ValueError):
@@ -134,6 +141,44 @@ def _unique_casefold_values(values: tuple[str, ...], label: str) -> None:
         seen.add(canonical)
 
 
+def _strictly_sorted_casefold_strings(value: object, label: str) -> tuple[str, ...]:
+    values = _string_list(value, label)
+    if tuple(sorted(values, key=str.casefold)) != values:
+        raise _invalid(f"{label} must be strictly sorted")
+    _unique_casefold_values(values, label)
+    return values
+
+
+def _check_command(value: object, label: str) -> tuple[str, ...]:
+    arguments = _string_list(value, label)
+    if not arguments:
+        raise _invalid(f"{label} must be a non-empty array")
+    for argument in arguments:
+        if not argument.isascii() or _CHECK_ARGUMENT.fullmatch(argument) is None:
+            raise _invalid(f"{label} contains an unsafe argument")
+    return arguments
+
+
+def _manifest_tokens(value: object) -> tuple[str, ...]:
+    tokens = _strictly_sorted_casefold_strings(value, "tokens")
+    for token in tokens:
+        if not token.isascii() or _TOKEN.fullmatch(token) is None:
+            raise _invalid("tokens contains an invalid token")
+    return tokens
+
+
+def _extensions(value: object, label: str) -> tuple[str, ...]:
+    extensions = _strictly_sorted_casefold_strings(value, label)
+    for extension in extensions:
+        if (
+            not extension.isascii()
+            or extension != extension.casefold()
+            or _EXTENSION.fullmatch(extension) is None
+        ):
+            raise _invalid(f"{label} contains an invalid extension")
+    return extensions
+
+
 def _deep_freeze(value: object) -> object:
     if isinstance(value, dict):
         mapping = cast(dict[str, object], value)
@@ -187,6 +232,9 @@ def _parse_profiles(repository_root: Path, raw_profiles: object) -> Mapping[str,
             contains_astrbot_derivative=_boolean(
                 profile["contains_astrbot_derivative"],
                 f"profiles.{name}.contains_astrbot_derivative",
+            ),
+            check_command=_check_command(
+                profile["check_command"], f"profiles.{name}.check_command"
             ),
         )
     return MappingProxyType(parsed)
@@ -320,6 +368,11 @@ def load_manifest(path: Path, *, authority: AuthorityReader | None = None) -> Te
         }
     )
     default_packs, default_license = _parse_defaults(manifest["defaults"], packs, licenses)
+    tokens = _manifest_tokens(manifest["tokens"])
+    text_extensions = _extensions(manifest["text_extensions"], "text_extensions")
+    binary_extensions = _extensions(manifest["binary_extensions"], "binary_extensions")
+    if set(text_extensions).intersection(binary_extensions):
+        raise _invalid("text_extensions and binary_extensions overlap")
     allowed_overrides = cast(
         Mapping[str, object],
         _deep_freeze(_mapping(manifest["allowed_overrides"], "allowed_overrides")),
@@ -351,5 +404,8 @@ def load_manifest(path: Path, *, authority: AuthorityReader | None = None) -> Te
         action_lock=action_lock,
         manifest_sha256=hashlib.sha256(raw_bytes).hexdigest(),
         action_lock_sha256=hashlib.sha256(action_lock_bytes).hexdigest(),
+        tokens=tokens,
+        text_extensions=text_extensions,
+        binary_extensions=binary_extensions,
         source_authority=authority,
     )

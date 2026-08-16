@@ -59,6 +59,7 @@ DEFAULT_INPUT_KEYS = {
     "description",
     "github_owner",
     "default_branch",
+    "codeowners",
     "year",
 }
 
@@ -114,6 +115,7 @@ def _request() -> GenerationRequest:
         packs=("automation-max", "fun"),
         github_owner="2718labs",
         default_branch="main",
+        codeowners=("@Zed", "@2718Labs/Maintainers"),
         year=2026,
     )
 
@@ -269,6 +271,7 @@ def test_build_state_has_exact_shape_and_canonical_json(tmp_path: Path) -> None:
             "description": request.description,
             "github_owner": request.github_owner,
             "default_branch": request.default_branch,
+            "codeowners": list(request.codeowners),
             "year": request.year,
         },
         "files": [
@@ -301,6 +304,7 @@ def test_default_inputs_are_normalized_and_contain_no_host_or_clock_data(tmp_pat
         "description": request.description,
         "github_owner": request.github_owner,
         "default_branch": request.default_branch,
+        "codeowners": list(request.codeowners),
         "year": request.year,
     }
     assert str(tmp_path).encode() not in state.rendered_bytes
@@ -956,6 +960,30 @@ def test_build_state_rejects_custom_input_that_contradicts_request_baseline(
             template_source_commit=SOURCE_COMMIT,
             inputs={reserved: "contradictory"},
         )
+
+
+@pytest.mark.parametrize(
+    "codeowners",
+    (
+        ["@Zed", "@2718labs/maintainers"],
+        ["@zed", "@2718labs/maintainers"],
+        ["@2718labs/maintainers", "@Zed"],
+        ["@zed", "@ZED"],
+    ),
+)
+def test_state_parse_and_attach_reject_noncanonical_codeowner_provenance(
+    tmp_path: Path, codeowners: list[str]
+) -> None:
+    plan, manifest, request, state = _build(tmp_path / "repo")
+    payload = _payload(state)
+    inputs = cast(dict[str, object], payload["inputs"])
+    inputs["codeowners"] = codeowners
+    forged = _planned_state(payload)
+
+    with pytest.raises(StateError, match=r"generation request|canonical|codeowner"):
+        parse_state(forged.rendered_bytes)
+    with pytest.raises(StateError, match=r"generation request|canonical|codeowner"):
+        _attach(plan, manifest, request, forged)
 
 
 @pytest.mark.parametrize(

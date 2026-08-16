@@ -19,6 +19,82 @@ _UNDERSCORES = re.compile(r"_+")
 _LOGICAL_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 _GITHUB_OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\Z")
 _GIT_BRANCH = re.compile(r"[a-z0-9][a-z0-9._/-]*\Z")
+_CODEOWNER_HANDLE = re.compile(
+    r"@(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)(?:/"
+    r"(?P<team>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?))?\Z"
+)
+_DEFAULT_CHECK_COMMAND = ("uv", "run", "pytest", "-q")
+_DEFAULT_TOKENS = (
+    "__2718LAB_CHECK_COMMAND__",
+    "__2718LAB_CODEOWNERS__",
+    "__2718LAB_DEFAULT_BRANCH__",
+    "__2718LAB_DESCRIPTION__",
+    "__2718LAB_DISPLAY_NAME__",
+    "__2718LAB_GITHUB_OWNER__",
+    "__2718LAB_LICENSE_SPDX__",
+    "__2718LAB_PACKAGE_IMPORT__",
+    "__2718LAB_REPOSITORY_NAME__",
+    "__2718LAB_YEAR__",
+)
+_DEFAULT_TEXT_EXTENSIONS = (
+    ".cff",
+    ".cfg",
+    ".css",
+    ".html",
+    ".js",
+    ".json",
+    ".md",
+    ".ps1",
+    ".py",
+    ".sh",
+    ".toml",
+    ".ts",
+    ".tsx",
+    ".txt",
+    ".yaml",
+    ".yml",
+)
+_DEFAULT_BINARY_EXTENSIONS = (
+    ".7z",
+    ".avi",
+    ".bin",
+    ".bmp",
+    ".bz2",
+    ".db",
+    ".dll",
+    ".dylib",
+    ".exe",
+    ".flac",
+    ".gif",
+    ".gz",
+    ".ico",
+    ".jpeg",
+    ".jpg",
+    ".m4a",
+    ".mkv",
+    ".mov",
+    ".mp3",
+    ".mp4",
+    ".ogg",
+    ".otf",
+    ".pdf",
+    ".png",
+    ".rar",
+    ".so",
+    ".sqlite",
+    ".sqlite3",
+    ".tar",
+    ".tif",
+    ".tiff",
+    ".ttf",
+    ".wav",
+    ".webm",
+    ".webp",
+    ".woff",
+    ".woff2",
+    ".xz",
+    ".zip",
+)
 
 
 def _required_string(value: object, label: str) -> str:
@@ -65,6 +141,23 @@ def _normalize_packs(value: object) -> tuple[str, ...]:
         seen_packs.add(normalized_pack)
         packs.append(normalized_pack)
     return tuple(packs)
+
+
+def _normalize_codeowners(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("codeowners must be a list or tuple")
+    normalized: set[str] = set()
+    for raw_handle in cast(list[object] | tuple[object, ...], value):
+        if not isinstance(raw_handle, str) or not raw_handle.isascii():
+            raise ValueError("codeowner must be an ASCII @user or @org/team handle")
+        match = _CODEOWNER_HANDLE.fullmatch(raw_handle)
+        if match is None:
+            raise ValueError("codeowner must be an ASCII @user or @org/team handle")
+        owner = match.group("owner").casefold()
+        team = match.group("team")
+        canonical = f"@{owner}" if team is None else f"@{owner}/{team.casefold()}"
+        normalized.add(canonical)
+    return tuple(sorted(normalized))
 
 
 def _normalize_github_owner(value: object) -> str:
@@ -118,6 +211,7 @@ class ProfileSpec:
     layers: tuple[LayerSpec, ...]
     extends: tuple[str, ...]
     contains_astrbot_derivative: bool
+    check_command: tuple[str, ...] = _DEFAULT_CHECK_COMMAND
 
 
 @dataclass(frozen=True)
@@ -147,6 +241,9 @@ class TemplateManifest:
     action_lock: Path
     manifest_sha256: str
     action_lock_sha256: str
+    tokens: tuple[str, ...] = _DEFAULT_TOKENS
+    text_extensions: tuple[str, ...] = _DEFAULT_TEXT_EXTENSIONS
+    binary_extensions: tuple[str, ...] = _DEFAULT_BINARY_EXTENSIONS
     source_authority: AuthorityReader | None = field(default=None, repr=False, compare=False)
 
     def layers_for(self, profile_name: str) -> tuple[LayerSpec, ...]:
@@ -190,6 +287,7 @@ class GenerationRequest:
     packs: tuple[str, ...] | list[str] = ()
     github_owner: str = "2718labs"
     default_branch: str = "main"
+    codeowners: tuple[str, ...] | list[str] = ()
     year: int | str | None = None
 
     def __post_init__(self) -> None:
@@ -212,6 +310,7 @@ class GenerationRequest:
         packs = _normalize_packs(self.packs)
         github_owner = _normalize_github_owner(self.github_owner)
         default_branch = _normalize_default_branch(self.default_branch)
+        codeowners = _normalize_codeowners(self.codeowners)
         year = _normalize_year(self.year)
 
         object.__setattr__(self, "profile", profile)
@@ -223,4 +322,5 @@ class GenerationRequest:
         object.__setattr__(self, "packs", packs)
         object.__setattr__(self, "github_owner", github_owner)
         object.__setattr__(self, "default_branch", default_branch)
+        object.__setattr__(self, "codeowners", codeowners)
         object.__setattr__(self, "year", year)

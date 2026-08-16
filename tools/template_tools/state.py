@@ -52,6 +52,7 @@ _BASELINE_INPUT_KEYS = frozenset(
         "description",
         "github_owner",
         "default_branch",
+        "codeowners",
         "year",
     }
 )
@@ -277,6 +278,7 @@ def _default_inputs(request: GenerationRequest) -> Mapping[str, object]:
         "description": request.description,
         "github_owner": request.github_owner,
         "default_branch": request.default_branch,
+        "codeowners": request.codeowners,
         "year": request.year,
     }
 
@@ -466,6 +468,7 @@ def _parse_generation_request(
             packs=packs,
             github_owner=cast(str, inputs["github_owner"]),
             default_branch=cast(str, inputs["default_branch"]),
+            codeowners=cast(tuple[str, ...] | list[str], inputs["codeowners"]),
             year=cast(int | str | None, inputs["year"]),
         )
     except ValueError as error:

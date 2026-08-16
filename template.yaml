@@ -3,10 +3,10 @@
   "token_prefix": "__2718LAB_",
   "token_suffix": "__",
   "profiles": {
-    "python": {"layers": ["blueprint/profiles/python"], "extends": [], "contains_astrbot_derivative": false},
-    "astrbot": {"layers": ["blueprint/profiles/astrbot"], "extends": ["python"], "contains_astrbot_derivative": true},
-    "node": {"layers": ["blueprint/profiles/node"], "extends": [], "contains_astrbot_derivative": false},
-    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"], "contains_astrbot_derivative": false}
+    "python": {"layers": ["blueprint/profiles/python"], "extends": [], "contains_astrbot_derivative": false, "check_command": ["uv", "run", "pytest", "-q"]},
+    "astrbot": {"layers": ["blueprint/profiles/astrbot"], "extends": ["python"], "contains_astrbot_derivative": true, "check_command": ["uv", "run", "pytest", "-q"]},
+    "node": {"layers": ["blueprint/profiles/node"], "extends": [], "contains_astrbot_derivative": false, "check_command": ["pnpm", "test", "--", "--run"]},
+    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"], "contains_astrbot_derivative": false, "check_command": ["pnpm", "test", "--", "--run"]}
   },
   "packs": {
     "automation-max": {"layers": ["blueprint/packs/automation-max"]},
@@ -20,5 +20,19 @@
   "defaults": {"packs": ["automation-max", "fun"], "license": "AGPL-3.0-only"},
   "allowed_overrides": {},
   "removals": {},
-  "action_lock": "governance/actions.lock.json"
+  "action_lock": "governance/actions.lock.json",
+  "tokens": [
+    "__2718LAB_CHECK_COMMAND__",
+    "__2718LAB_CODEOWNERS__",
+    "__2718LAB_DEFAULT_BRANCH__",
+    "__2718LAB_DESCRIPTION__",
+    "__2718LAB_DISPLAY_NAME__",
+    "__2718LAB_GITHUB_OWNER__",
+    "__2718LAB_LICENSE_SPDX__",
+    "__2718LAB_PACKAGE_IMPORT__",
+    "__2718LAB_REPOSITORY_NAME__",
+    "__2718LAB_YEAR__"
+  ],
+  "text_extensions": [".cff", ".cfg", ".css", ".html", ".js", ".json", ".md", ".ps1", ".py", ".sh", ".toml", ".ts", ".tsx", ".txt", ".yaml", ".yml"],
+  "binary_extensions": [".7z", ".avi", ".bin", ".bmp", ".bz2", ".db", ".dll", ".dylib", ".exe", ".flac", ".gif", ".gz", ".ico", ".jpeg", ".jpg", ".m4a", ".mkv", ".mov", ".mp3", ".mp4", ".ogg", ".otf", ".pdf", ".png", ".rar", ".so", ".sqlite", ".sqlite3", ".tar", ".tif", ".tiff", ".ttf", ".wav", ".webm", ".webp", ".woff", ".woff2", ".xz", ".zip"]
 }

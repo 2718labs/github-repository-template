@@ -132,6 +132,7 @@ def _parser(manifest: TemplateManifest, *, json_output: bool) -> argparse.Argume
     parser.add_argument("--year", required=True, type=_year)
     parser.add_argument("--description", default="")
     parser.add_argument("--owner", default="2718labs")
+    parser.add_argument("--codeowner", action="append", default=[], metavar="HANDLE")
     parser.add_argument("--license", choices=sorted(manifest.licenses), default=None)
     pack_metavar = "{" + ",".join(sorted(manifest.packs)) + "}"
     parser.add_argument("--pack", action="append", metavar=pack_metavar, default=[])
@@ -534,6 +535,7 @@ def _generation_request(
             ),
             github_owner=arguments.owner,
             default_branch="main",
+            codeowners=arguments.codeowner,
             year=arguments.year,
         )
     except ValueError as error:

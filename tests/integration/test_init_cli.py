@@ -200,6 +200,12 @@ def _committed_cli_repository(tmp_path: Path, *, name: str) -> Path:
     return repository
 
 
+def test_cli_fixture_copy_excludes_worktree_git_pointer(tmp_path: Path) -> None:
+    repository = _copy_cli_repository(tmp_path, name="git pointer exclusion")
+
+    assert not repository.joinpath(".git").exists()
+
+
 def _head(repository: Path) -> str:
     return _git(repository, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
 
@@ -265,6 +271,69 @@ def test_help_lists_stably_sorted_legal_profiles_licenses_and_packs() -> None:
     assert "{AGPL-3.0-only,Apache-2.0,MIT}" in result.stdout
     assert "{automation-max,fun}" in result.stdout
     assert "--year" in result.stdout
+    assert "--codeowner" in result.stdout
+
+
+def test_repeatable_codeowner_is_normalized_and_recorded_independently_of_owner(
+    tmp_path: Path,
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name="codeowner normalization source")
+    target = tmp_path / "codeowner target"
+    result = _run(
+        repository / "tools" / "init.py",
+        [
+            *_arguments(target),
+            "--owner",
+            "Unrelated-Owner",
+            "--codeowner",
+            "@Zed",
+            "--codeowner",
+            "@2718Labs/Maintainers",
+            "--codeowner",
+            "@zed",
+            "--no-default-packs",
+            "--json",
+        ],
+        cwd=repository,
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(target.joinpath(".2718lab", "template-state.json").read_bytes())
+    assert state["inputs"]["github_owner"] == "unrelated-owner"
+    assert state["inputs"]["codeowners"] == ["@2718labs/maintainers", "@zed"]
+
+
+@pytest.mark.parametrize(
+    "handle",
+    ("owner", " @owner", "@owner@example.com", "@org/", "@org/team-", "@org/*"),
+)
+def test_invalid_codeowner_is_cli_usage_without_publish(tmp_path: Path, handle: str) -> None:
+    target = tmp_path / "invalid codeowner target"
+
+    result = _run(INIT, [*_arguments(target), "--codeowner", handle, "--json"])
+
+    _assert_json_error(result, code=2, error="CLI_USAGE")
+    assert "codeowner" in result.stderr
+    assert not target.exists()
+
+
+def test_codeowners_token_requires_explicit_codeowner_before_publication(tmp_path: Path) -> None:
+    repository = _committed_cli_repository(tmp_path, name="codeowners source")
+    source = repository / "blueprint" / "core" / "CODEOWNERS"
+    source.write_text("* __2718LAB_CODEOWNERS__\n", encoding="utf-8")
+    _git(repository, "add", "blueprint/core/CODEOWNERS")
+    _git(repository, "commit", "-m", "add codeowners token")
+    target = tmp_path / "missing codeowners target"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--owner", "Unrelated-Owner", "--json"],
+        cwd=repository,
+    )
+
+    _assert_json_error(result, code=12, error="RENDER_INVALID")
+    assert "CODEOWNERS token requires at least one explicit --codeowner" in result.stderr
+    assert not target.exists()
 
 
 @pytest.mark.parametrize(

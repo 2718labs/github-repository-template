@@ -13,6 +13,18 @@ from template_tools.manifest import load_manifest
 from template_tools.models import GenerationRequest
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "manifest" / "minimal.json"
+EXPECTED_TOKENS = (
+    "__2718LAB_CHECK_COMMAND__",
+    "__2718LAB_CODEOWNERS__",
+    "__2718LAB_DEFAULT_BRANCH__",
+    "__2718LAB_DESCRIPTION__",
+    "__2718LAB_DISPLAY_NAME__",
+    "__2718LAB_GITHUB_OWNER__",
+    "__2718LAB_LICENSE_SPDX__",
+    "__2718LAB_PACKAGE_IMPORT__",
+    "__2718LAB_REPOSITORY_NAME__",
+    "__2718LAB_YEAR__",
+)
 
 
 def write_manifest(tmp_path: Path, payload: dict[str, object] | None = None) -> Path:
@@ -22,6 +34,7 @@ def write_manifest(tmp_path: Path, payload: dict[str, object] | None = None) -> 
     )
     for relative in (
         "blueprint/profiles/python",
+        "blueprint/profiles/astrbot",
         "blueprint/profiles/web",
         "blueprint/profiles/node",
         "blueprint/packs/automation-max",
@@ -64,6 +77,11 @@ def test_loads_valid_manifest_and_preserves_inherited_layer_order(tmp_path: Path
         "blueprint/profiles/web",
     )
     assert manifest.profiles["python"].contains_astrbot_derivative is False
+    assert manifest.tokens == EXPECTED_TOKENS
+    assert manifest.profiles["python"].check_command == ("uv", "run", "pytest", "-q")
+    assert manifest.profiles["astrbot"].check_command == ("uv", "run", "pytest", "-q")
+    assert manifest.profiles["node"].check_command == ("pnpm", "test", "--", "--run")
+    assert manifest.profiles["web"].check_command == ("pnpm", "test", "--", "--run")
 
 
 def test_rejects_unknown_top_level_key(tmp_path: Path) -> None:
@@ -212,6 +230,7 @@ def test_handles_a_deep_profile_chain_without_recursion(tmp_path: Path) -> None:
             "layers": ["blueprint/profiles/python"],
             "extends": parents,
             "contains_astrbot_derivative": False,
+            "check_command": ["uv", "run", "pytest", "-q"],
         }
     payload["profiles"] = profiles
 
@@ -229,21 +248,25 @@ def test_resolves_diamond_inheritance_in_parent_declaration_order(tmp_path: Path
             "layers": ["blueprint/profiles/root"],
             "extends": [],
             "contains_astrbot_derivative": False,
+            "check_command": ["uv", "run", "pytest", "-q"],
         },
         "left": {
             "layers": ["blueprint/profiles/left"],
             "extends": ["root"],
             "contains_astrbot_derivative": False,
+            "check_command": ["uv", "run", "pytest", "-q"],
         },
         "right": {
             "layers": ["blueprint/profiles/right"],
             "extends": ["root"],
             "contains_astrbot_derivative": False,
+            "check_command": ["uv", "run", "pytest", "-q"],
         },
         "top": {
             "layers": ["blueprint/profiles/top"],
             "extends": ["left", "right"],
             "contains_astrbot_derivative": False,
+            "check_command": ["uv", "run", "pytest", "-q"],
         },
     }
 
@@ -397,7 +420,8 @@ def test_rejects_duplicate_exact_json_keys_in_every_object(
     elif mutation == "profile":
         python_profile = (
             '"python": {"layers": ["blueprint/profiles/python"], "extends": [], '
-            '"contains_astrbot_derivative": false}'
+            '"contains_astrbot_derivative": false, '
+            '"check_command": ["uv", "run", "pytest", "-q"]}'
         )
         raw = raw.replace(python_profile, f"{python_profile}, {python_profile}", 1)
     elif mutation == "derivative_flag":
@@ -491,6 +515,83 @@ def test_generation_request_rejects_invalid_render_token_inputs(field: str, valu
 
     with pytest.raises(ValueError, match=field):
         GenerationRequest(**cast(object, arguments))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    (
+        ("missing_tokens", "missing keys: tokens"),
+        ("unsorted_tokens", "tokens must be strictly sorted"),
+        ("duplicate_tokens", "tokens contains case-insensitive duplicate"),
+        ("invalid_token", "tokens contains an invalid token"),
+        ("missing_text_extensions", "missing keys: text_extensions"),
+        ("invalid_text_extension", "text_extensions contains an invalid extension"),
+        ("overlapping_extensions", "text_extensions and binary_extensions overlap"),
+        ("missing_check_command", "missing keys: check_command"),
+        ("shell_check_command", "check_command contains an unsafe argument"),
+    ),
+)
+def test_manifest_rejects_invalid_generator_token_abi(
+    tmp_path: Path, mutation: str, error: str
+) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if mutation == "missing_tokens":
+        del payload["tokens"]
+    elif mutation == "unsorted_tokens":
+        payload["tokens"] = list(reversed(cast(list[str], payload["tokens"])))
+    elif mutation == "duplicate_tokens":
+        payload["tokens"] = [*cast(list[str], payload["tokens"]), EXPECTED_TOKENS[-1]]
+    elif mutation == "invalid_token":
+        payload["tokens"][0] = "__2718LAB_BAD TOKEN__"
+    elif mutation == "missing_text_extensions":
+        del payload["text_extensions"]
+    elif mutation == "invalid_text_extension":
+        payload["text_extensions"][0] = ".Aaa"
+    elif mutation == "overlapping_extensions":
+        binary_extensions = cast(list[str], payload["binary_extensions"])
+        binary_extensions.insert(binary_extensions.index(".ttf") + 1, ".txt")
+    elif mutation == "missing_check_command":
+        del payload["profiles"]["python"]["check_command"]
+    else:
+        payload["profiles"]["python"]["check_command"] = ["uv", "run", "pytest", ";"]
+
+    with pytest.raises(ManifestError, match=error):
+        load_manifest(write_manifest(tmp_path, payload))
+
+
+def test_generation_request_canonicalizes_codeowners_without_owner_derivation() -> None:
+    request = GenerationRequest(
+        profile="python",
+        repository_name="example-project",
+        github_owner="Unrelated-Owner",
+        codeowners=("@Zed", "@2718Labs/Maintainers", "@zed"),
+        year=2026,
+    )
+
+    assert request.github_owner == "unrelated-owner"
+    assert request.codeowners == ("@2718labs/maintainers", "@zed")
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "owner",
+        " @owner",
+        "@owner ",
+        "@owner@example.com",
+        "@@owner",
+        "@org/",
+        "@org/a/b",
+        "@org/-team",
+        "@org/team-",
+        "@org/*",
+    ),
+)
+def test_generation_request_rejects_invalid_codeowner_handles(value: str) -> None:
+    with pytest.raises(ValueError, match="codeowner"):
+        GenerationRequest(
+            profile="python", repository_name="example-project", codeowners=(value,), year=2026
+        )
 
 
 def test_rejects_casefold_duplicate_default_packs(tmp_path: Path) -> None:

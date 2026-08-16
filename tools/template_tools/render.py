@@ -63,49 +63,8 @@ class RenderPlan:
 _PACK_PRIORITY = {"automation-max": 0, "fun": 1}
 _STATE_PATH = PurePosixPath(".2718lab/template-state.json")
 _SOURCE_ONLY_SENTINELS = frozenset({".2718lab-pack", ".2718lab-profile"})
-_BINARY_SUFFIXES = frozenset(
-    {
-        ".7z",
-        ".avi",
-        ".bin",
-        ".bmp",
-        ".bz2",
-        ".db",
-        ".dll",
-        ".dylib",
-        ".exe",
-        ".flac",
-        ".gif",
-        ".gz",
-        ".ico",
-        ".jpeg",
-        ".jpg",
-        ".m4a",
-        ".mkv",
-        ".mov",
-        ".mp3",
-        ".mp4",
-        ".ogg",
-        ".otf",
-        ".pdf",
-        ".png",
-        ".rar",
-        ".so",
-        ".sqlite",
-        ".sqlite3",
-        ".tar",
-        ".tif",
-        ".tiff",
-        ".ttf",
-        ".wav",
-        ".webm",
-        ".webp",
-        ".woff",
-        ".woff2",
-        ".xz",
-        ".zip",
-    }
-)
+_CHECK_COMMAND_TOKEN = b"__2718LAB_CHECK_COMMAND__"
+_CODEOWNERS_TOKEN = b"__2718LAB_CODEOWNERS__"
 
 
 def _invalid(message: str) -> RenderError:
@@ -200,7 +159,11 @@ def _policy(
     return parsed
 
 
-def _tokens(request: GenerationRequest) -> Mapping[bytes, bytes]:
+def _tokens(manifest: TemplateManifest, request: GenerationRequest) -> Mapping[bytes, bytes]:
+    try:
+        check_command = manifest.profiles[request.profile].check_command
+    except KeyError:
+        raise _invalid(f"unknown profile: {request.profile}") from None
     values = {
         b"__2718LAB_REPOSITORY_NAME__": request.repository_name,
         b"__2718LAB_DISPLAY_NAME__": request.display_name,
@@ -210,8 +173,18 @@ def _tokens(request: GenerationRequest) -> Mapping[bytes, bytes]:
         b"__2718LAB_YEAR__": str(request.year),
         b"__2718LAB_GITHUB_OWNER__": request.github_owner,
         b"__2718LAB_DEFAULT_BRANCH__": request.default_branch,
+        _CHECK_COMMAND_TOKEN: " ".join(check_command),
+        _CODEOWNERS_TOKEN: " ".join(request.codeowners),
     }
     return {token: cast(str, value).encode("utf-8") for token, value in values.items()}
+
+
+def _validate_manifest_token_set(
+    manifest: TemplateManifest, tokens: Mapping[bytes, bytes]
+) -> None:
+    expected = tuple(sorted(token.decode("ascii") for token in tokens))
+    if manifest.tokens != expected:
+        raise _invalid("manifest token set does not match renderer token set")
 
 
 def _replace_tokens(value: bytes, tokens: Mapping[bytes, bytes], label: str) -> bytes:
@@ -219,6 +192,8 @@ def _replace_tokens(value: bytes, tokens: Mapping[bytes, bytes], label: str) -> 
         token = match.group(0)
         if token not in tokens:
             raise _invalid(f"unresolved token in {label}")
+        if token == _CODEOWNERS_TOKEN and not tokens[token]:
+            raise _invalid("CODEOWNERS token requires at least one explicit --codeowner")
         return tokens[token]
 
     rendered = TOKEN_PATTERN.sub(replacement, value)
@@ -275,18 +250,41 @@ def _validate_selected_layer_source_set(
         raise StateError("selected layer source set does not match initial authority")
 
 
+def _reject_binary_tokens(raw: bytes) -> None:
+    for match in TOKEN_PATTERN.finditer(raw):
+        token = match.group(0)
+        if token == _CODEOWNERS_TOKEN:
+            raise _invalid("CODEOWNERS token requires at least one explicit --codeowner")
+        raise _invalid("unresolved token in binary content")
+
+
 def _render_content(
-    raw: bytes, output_path: PurePosixPath, tokens: Mapping[bytes, bytes]
+    raw: bytes,
+    output_path: PurePosixPath,
+    tokens: Mapping[bytes, bytes],
+    manifest: TemplateManifest,
 ) -> tuple[bool, bytes]:
-    binary = output_path.suffix.casefold() in _BINARY_SUFFIXES or b"\x00" in raw
+    suffix = output_path.suffix.casefold()
+    if suffix in manifest.binary_extensions:
+        _reject_binary_tokens(raw)
+        return True, raw
+    if suffix in manifest.text_extensions:
+        if b"\x00" in raw:
+            raise _invalid("declared text content contains NUL bytes")
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _invalid("declared text content is not UTF-8") from None
+        rendered = _replace_tokens(raw, tokens, "text content")
+        return False, rendered.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    binary = b"\x00" in raw
     if not binary:
         try:
             raw.decode("utf-8")
         except UnicodeDecodeError:
             binary = True
     if binary:
-        if TOKEN_PATTERN.search(raw) is not None:
-            raise _invalid("unresolved token in binary content")
+        _reject_binary_tokens(raw)
         return True, raw
     rendered = _replace_tokens(raw, tokens, "text content")
     return False, rendered.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
@@ -344,7 +342,8 @@ def plan_render(
     _validate_layer_namespaces(manifest)
     layer_specs = _layers(manifest, request, root)
     valid_policy_layers = frozenset({"core", *manifest.profiles, *manifest.packs})
-    tokens = _tokens(request)
+    tokens = _tokens(manifest, request)
+    _validate_manifest_token_set(manifest, tokens)
     overrides = _policy(
         manifest.allowed_overrides, valid_policy_layers, tokens, "allowed_overrides"
     )
@@ -389,7 +388,7 @@ def plan_render(
                     raise _invalid(f"duplicate output in layer {layer_name}: {output}")
                 if output not in overrides.get(layer_name, frozenset()):
                     raise _invalid(f"undeclared collision in layer {layer_name}: {output}")
-            binary, rendered = _render_content(raw, output_path, tokens)
+            binary, rendered = _render_content(raw, output_path, tokens, manifest)
             mode = 0o755 if source_mode == 0o755 else 0o644
             digest = hashlib.sha256(rendered).hexdigest()
             planned[output] = PlannedFile(

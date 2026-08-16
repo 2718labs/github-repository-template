@@ -523,6 +523,79 @@ def test_renders_all_tokens_in_paths_and_utf8_text_and_normalizes_lf(tmp_path: P
     assert b"\r" not in content.encode()
 
 
+def test_renders_check_command_and_canonical_codeowners_tokens(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "blueprint/core/CODEOWNERS",
+        "check=__2718LAB_CHECK_COMMAND__\nowners=__2718LAB_CODEOWNERS__\n",
+    )
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    request = GenerationRequest(
+        profile="python",
+        repository_name="sample-repo",
+        codeowners=("@Zed", "@2718Labs/Maintainers", "@zed"),
+        year=2026,
+    )
+
+    plan = plan_render(_manifest(tmp_path), request, tmp_path)
+
+    assert _contents(plan)["CODEOWNERS"] == (
+        b"check=uv run pytest -q\nowners=@2718labs/maintainers @zed\n"
+    )
+
+
+def test_renderer_rejects_manifest_token_set_drift(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/README.md", "ok\n")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    manifest = _manifest(tmp_path)
+
+    with pytest.raises(RenderError, match="token set"):
+        plan_render(
+            replace(manifest, tokens=("__2718LAB_REPOSITORY_NAME__",)), _request(), tmp_path
+        )
+
+
+def test_manifest_declared_text_and_binary_extensions_control_rendering(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/declared.text", "line\r\n")
+    _write(tmp_path / "blueprint/core/unknown-utf8.data", "line\r\n")
+    _write(tmp_path / "blueprint/core/unknown-binary.datax", b"\xff\x00")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    manifest = replace(
+        _manifest(tmp_path),
+        text_extensions=(".text",),
+        binary_extensions=(".asset",),
+    )
+
+    plan = plan_render(manifest, _request(), tmp_path)
+
+    rendered = {item.output_path.as_posix(): item for item in plan.files}
+    assert rendered["declared.text"].binary is False
+    assert rendered["declared.text"].rendered_bytes == b"line\n"
+    assert rendered["unknown-utf8.data"].binary is False
+    assert rendered["unknown-binary.datax"].binary is True
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "match"),
+    (
+        ("declared.asset", b"__2718LAB_REPOSITORY_NAME__", "binary"),
+        ("declared.text", b"text\x00", "NUL"),
+    ),
+)
+def test_manifest_declared_classification_rejects_unsafe_payloads(
+    tmp_path: Path, path: str, payload: bytes, match: str
+) -> None:
+    _write(tmp_path / "blueprint/core" / path, payload)
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    manifest = replace(
+        _manifest(tmp_path),
+        text_extensions=(".text",),
+        binary_extensions=(".asset",),
+    )
+
+    with pytest.raises(RenderError, match=match):
+        plan_render(manifest, _request(), tmp_path)
+
+
 def test_rejects_manifest_token_syntax_drift(tmp_path: Path) -> None:
     _write(tmp_path / "blueprint/core/a.txt", "a")
     (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
