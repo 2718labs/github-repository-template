@@ -15,8 +15,9 @@ from types import MappingProxyType
 from typing import cast
 
 from template_tools.errors import PathSafetyError, StateError
+from template_tools.licenses import select_license
 from template_tools.models import GenerationRequest, TemplateManifest
-from template_tools.paths import normalize_output_path
+from template_tools.paths import ensure_within, normalize_output_path
 from template_tools.render import PlannedState, RenderPlan
 
 _TOP_LEVEL_KEYS = frozenset(
@@ -65,6 +66,10 @@ def _identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
         metadata.st_mtime_ns,
         metadata.st_mode,
     )
+
+
+def _directory_identity(metadata: os.stat_result) -> tuple[int, int, int]:
+    return (metadata.st_dev, metadata.st_ino, metadata.st_mode)
 
 
 def _read_regular(path: Path, label: str) -> tuple[bytes, os.stat_result]:
@@ -268,6 +273,19 @@ def _default_inputs(request: GenerationRequest) -> Mapping[str, object]:
     }
 
 
+def _verify_provenance_file(
+    manifest: TemplateManifest, path: Path, expected_digest: str, label: str
+) -> str:
+    expected = _hex(expected_digest, 64, f"{label} sha256")
+    try:
+        safe_path = ensure_within(manifest.repository_root, path)
+    except PathSafetyError:
+        raise _invalid(f"{label} provenance path is unsafe") from None
+    if _sha256(_read_bytes(safe_path, label)) != expected:
+        raise _invalid(f"{label} provenance drift detected")
+    return expected
+
+
 def build_state(
     plan: RenderPlan,
     manifest: TemplateManifest,
@@ -280,6 +298,8 @@ def build_state(
         raise _invalid("plan already has state")
     if manifest.schema_version != 1:
         raise _invalid("unsupported manifest schema_version")
+    if plan.request != request:
+        raise _invalid("generation provenance request mismatch")
     try:
         plan_root = plan.repository_root.resolve(strict=False)
         manifest_root = manifest.repository_root.resolve(strict=False)
@@ -295,7 +315,21 @@ def build_state(
     if request.license not in manifest.licenses:
         raise _invalid("generation provenance contains an unknown license")
     commit = _hex(template_source_commit, 40, "template source commit")
+    license_files = tuple(
+        item for item in plan.files if item.output_path.as_posix().casefold() == "license"
+    )
+    if len(license_files) != 1:
+        raise _invalid("render plan must contain exactly one LICENSE")
+    expected_license = select_license(manifest, request).as_planned_file()
+    if license_files[0] != expected_license:
+        raise _invalid("render plan LICENSE does not match the canonical selection")
     files = _state_files(plan)
+    manifest_sha256 = _verify_provenance_file(
+        manifest, manifest.path, manifest.manifest_sha256, "template manifest"
+    )
+    action_lock_sha256 = _verify_provenance_file(
+        manifest, manifest.action_lock, manifest.action_lock_sha256, "action lock"
+    )
     requested_inputs: object = _default_inputs(request) if inputs is None else inputs
     normalized_inputs = _normalize_json(requested_inputs, "inputs")
     if not isinstance(normalized_inputs, Mapping):
@@ -303,8 +337,8 @@ def build_state(
     state = GenerationState(
         schema_version=manifest.schema_version,
         template_source_commit=commit,
-        template_manifest_sha256=_sha256(_read_bytes(manifest.path, "template manifest")),
-        action_lock_sha256=_sha256(_read_bytes(manifest.action_lock, "action lock")),
+        template_manifest_sha256=manifest_sha256,
+        action_lock_sha256=action_lock_sha256,
         profile=request.profile,
         packs=tuple(request.packs),
         license=request.license,
@@ -459,53 +493,72 @@ def parse_state(data: bytes) -> GenerationState:
 
 def verify_generated_state(target: Path) -> GenerationState:
     try:
-        if not target.is_dir():
+        safe_target = ensure_within(target, target)
+        target_metadata = safe_target.lstat()
+        if _is_link_or_reparse(target_metadata) or not stat.S_ISDIR(target_metadata.st_mode):
             raise _invalid("generated target is not a directory")
+    except PathSafetyError:
+        raise _invalid("generated target has a link or reparse ancestor") from None
     except OSError:
         raise _invalid("generated target cannot be inspected") from None
-    state_path = target.joinpath(*_STATE_PATH.parts)
-    state = parse_state(_read_bytes(state_path, "generated state"))
-    expected = {item.path.as_posix(): item for item in state.files}
-    actual: dict[str, StateFile] = {}
+
+    discovered: dict[str, tuple[PurePosixPath, bytes, os.stat_result]] = {}
+    pending: list[tuple[Path, tuple[int, int, int] | None]] = [
+        (safe_target, _directory_identity(target_metadata))
+    ]
     try:
-        for directory, directory_names, file_names in os.walk(target, followlinks=False):
-            directory_path = Path(directory)
-            for name in tuple(directory_names):
-                candidate = directory_path / name
+        while pending:
+            directory, expected_identity = pending.pop()
+            before = directory.lstat()
+            if _is_link_or_reparse(before) or not stat.S_ISDIR(before.st_mode):
+                raise _invalid("generated target contains a link or reparse point")
+            if expected_identity is not None and _directory_identity(before) != expected_identity:
+                raise _invalid("generated directory identity changed before traversal")
+            try:
+                with os.scandir(directory) as entries:
+                    child_names = sorted(entry.name for entry in entries)
+            except OSError:
+                raise _invalid("generated directory traversal failed") from None
+            for name in child_names:
+                candidate = directory / name
                 metadata = candidate.lstat()
-                file_attributes = getattr(metadata, "st_file_attributes", 0) or 0
-                if stat.S_ISLNK(metadata.st_mode) or file_attributes & 0x0400:
-                    raise _invalid("generated target contains a link or reparse point")
-            for name in file_names:
-                candidate = directory_path / name
-                relative = candidate.relative_to(target).as_posix()
-                if relative == _STATE_PATH.as_posix():
+                if _is_link_or_reparse(metadata):
+                    raise _invalid("generated file is not a regular non-link file")
+                if stat.S_ISDIR(metadata.st_mode):
+                    pending.append((candidate, _directory_identity(metadata)))
                     continue
-                normalized = normalize_output_path(relative)
-                metadata = candidate.lstat()
-                file_attributes = getattr(metadata, "st_file_attributes", 0) or 0
-                if (
-                    stat.S_ISLNK(metadata.st_mode)
-                    or file_attributes & 0x0400
-                    or not stat.S_ISREG(metadata.st_mode)
-                ):
+                if not stat.S_ISREG(metadata.st_mode):
                     raise _invalid("generated target contains a non-regular file")
-                expected_item = expected.get(normalized.as_posix())
                 payload, opened = _read_regular(candidate, "generated file")
-                mode = (
-                    expected_item.mode
-                    if os.name == "nt" and expected_item is not None
-                    else (0o755 if stat.S_IMODE(opened.st_mode) & 0o111 else 0o644)
-                )
-                actual[normalized.as_posix()] = StateFile(
-                    path=normalized,
-                    mode=mode,
-                    sha256=_sha256(payload),
-                )
+                relative = candidate.relative_to(safe_target).as_posix()
+                normalized = normalize_output_path(relative)
+                key = normalized.as_posix()
+                if key in discovered:
+                    raise _invalid("generated target contains duplicate paths")
+                discovered[key] = (normalized, payload, opened)
+            after = directory.lstat()
+            if _directory_identity(before) != _directory_identity(after):
+                raise _invalid("generated directory identity changed during traversal")
     except StateError:
         raise
     except (OSError, PathSafetyError, ValueError):
         raise _invalid("generated target cannot be safely verified") from None
+
+    state_key = _STATE_PATH.as_posix()
+    state_entry = discovered.pop(state_key, None)
+    if state_entry is None:
+        raise _invalid("generated state is missing")
+    state = parse_state(state_entry[1])
+    expected = {item.path.as_posix(): item for item in state.files}
+    actual: dict[str, StateFile] = {}
+    for key, (normalized, payload, opened) in discovered.items():
+        expected_item = expected.get(key)
+        mode = (
+            expected_item.mode
+            if os.name == "nt" and expected_item is not None
+            else (0o755 if stat.S_IMODE(opened.st_mode) & 0o111 else 0o644)
+        )
+        actual[key] = StateFile(path=normalized, mode=mode, sha256=_sha256(payload))
     actual_files = tuple(actual[path] for path in sorted(actual))
     if actual_files != state.files:
         expected_paths = set(expected)

@@ -13,8 +13,9 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import cast
 
-from template_tools.errors import StateError
+from template_tools.errors import PathSafetyError, StateError
 from template_tools.models import GenerationRequest, TemplateManifest
+from template_tools.paths import ensure_within
 from template_tools.render import PlannedFile
 
 _CATALOG_KEYS = frozenset({"schema_version", "repository", "commit", "licenses"})
@@ -93,11 +94,22 @@ def _canonical_text(data: bytes, label: str) -> str:
     return text
 
 
+def _safe_candidate(repository_root: Path, path: Path, label: str) -> Path:
+    try:
+        safe_parent = ensure_within(repository_root, path.parent)
+        candidate = safe_parent / path.name
+        candidate.relative_to(repository_root)
+        return candidate
+    except (OSError, ValueError, PathSafetyError):
+        raise _invalid(f"{label} path is unsafe") from None
+
+
 @dataclass(frozen=True)
 class LicenseCatalog:
     repository: str
     commit: str
     digests: Mapping[str, str]
+    payloads: Mapping[str, bytes]
 
 
 @dataclass(frozen=True)
@@ -128,6 +140,7 @@ def verify_license_catalog(
         if catalog_path is not None
         else manifest.repository_root / "blueprint" / "licenses" / "digests.json"
     )
+    path = _safe_candidate(manifest.repository_root, path, "license catalog")
     raw_bytes = _read_bytes(path, "license catalog")
     _canonical_text(raw_bytes, "license catalog")
     try:
@@ -162,6 +175,7 @@ def verify_license_catalog(
         raise _invalid("license catalog SPDX set does not match the manifest")
 
     verified: dict[str, str] = {}
+    payloads: dict[str, bytes] = {}
     for spdx_id in sorted(digests):
         digest = digests[spdx_id]
         if not isinstance(digest, str) or _HEX64.fullmatch(digest) is None:
@@ -169,11 +183,12 @@ def verify_license_catalog(
         if digest != _OFFICIAL_DIGESTS[spdx_id]:
             raise _invalid(f"official license digest mismatch for {spdx_id}")
         expected_path = path.parent / f"{spdx_id}.txt"
-        try:
-            configured_path = manifest.licenses[spdx_id].resolve(strict=False)
-            canonical_path = expected_path.resolve(strict=False)
-        except OSError:
-            raise _invalid(f"cannot resolve canonical license path for {spdx_id}") from None
+        configured_path = _safe_candidate(
+            manifest.repository_root, manifest.licenses[spdx_id], f"license {spdx_id}"
+        )
+        canonical_path = _safe_candidate(
+            manifest.repository_root, expected_path, f"license {spdx_id}"
+        )
         if configured_path != canonical_path:
             raise _invalid(f"canonical license path mismatch for {spdx_id}")
         payload = _read_bytes(expected_path, f"license {spdx_id}")
@@ -181,6 +196,7 @@ def verify_license_catalog(
         if hashlib.sha256(payload).hexdigest() != digest:
             raise _invalid(f"license digest mismatch for {spdx_id}")
         verified[spdx_id] = digest
+        payloads[spdx_id] = payload
 
     canonical_catalog = (
         json.dumps(catalog, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
@@ -192,15 +208,19 @@ def verify_license_catalog(
         repository=_OFFICIAL_REPOSITORY,
         commit=commit,
         digests=MappingProxyType(verified),
+        payloads=MappingProxyType(payloads),
     )
 
 
 def select_license(
     manifest: TemplateManifest,
     request: GenerationRequest,
-    *,
-    contains_astrbot_derivative: bool,
 ) -> LicenseSelection:
+    if request.profile not in manifest.profiles:
+        raise _invalid(f"unknown profile: {request.profile}")
+    contains_astrbot_derivative = manifest.profiles[
+        request.profile
+    ].contains_astrbot_derivative
     if type(contains_astrbot_derivative) is not bool:
         raise _invalid("contains_astrbot_derivative must be a boolean")
     if request.license not in manifest.licenses:
@@ -210,7 +230,7 @@ def select_license(
 
     catalog = verify_license_catalog(manifest)
     canonical_path = manifest.licenses[request.license]
-    canonical = _read_bytes(canonical_path, f"license {request.license}")
+    canonical = catalog.payloads[request.license]
     output = canonical
     if request.license == "MIT":
         if canonical.count(b"<year>") != 1 or canonical.count(b"<copyright holders>") != 1:

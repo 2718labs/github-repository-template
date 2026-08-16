@@ -41,7 +41,12 @@ def _manifest(license_root: Path = LICENSE_ROOT) -> TemplateManifest:
         marker.write_text('{"schema_version":1,"actions":{}}\n', encoding="utf-8")
         profile_layer.mkdir(exist_ok=True)
     profiles = {
-        name: ProfileSpec(name=name, layers=(LayerSpec(profile_layer),), extends=())
+        name: ProfileSpec(
+            name=name,
+            layers=(LayerSpec(profile_layer),),
+            extends=(),
+            contains_astrbot_derivative=name == "astrbot",
+        )
         for name in ("python", "astrbot")
     }
     return TemplateManifest(
@@ -60,6 +65,8 @@ def _manifest(license_root: Path = LICENSE_ROOT) -> TemplateManifest:
         allowed_overrides=MappingProxyType({}),
         removals=MappingProxyType({}),
         action_lock=marker,
+        manifest_sha256="0" * 64,
+        action_lock_sha256=hashlib.sha256(marker.read_bytes()).hexdigest(),
     )
 
 
@@ -79,8 +86,8 @@ def _request(*, profile: str = "python", license_name: str = "AGPL-3.0-only") ->
 
 
 def _copy_catalog(tmp_path: Path) -> tuple[TemplateManifest, Path]:
-    destination = tmp_path / "licenses"
-    destination.mkdir()
+    destination = tmp_path / "blueprint" / "licenses"
+    destination.mkdir(parents=True)
     for name in EXPECTED_DIGESTS:
         (destination / f"{name}.txt").write_bytes((LICENSE_ROOT / f"{name}.txt").read_bytes())
     catalog_path = destination / "digests.json"
@@ -179,12 +186,17 @@ def test_catalog_rejects_commit_drift_and_noncanonical_json(tmp_path: Path) -> N
         verify_license_catalog(manifest, catalog_path)
 
 
-@pytest.mark.parametrize("linked_entry", ("catalog", "license"))
+@pytest.mark.parametrize("linked_entry", ("catalog", "license", "parent"))
 def test_catalog_rejects_link_or_reparse_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked_entry: str
 ) -> None:
     manifest, catalog_path = _copy_catalog(tmp_path)
-    target = catalog_path if linked_entry == "catalog" else manifest.licenses["MIT"]
+    if linked_entry == "catalog":
+        target = catalog_path
+    elif linked_entry == "license":
+        target = manifest.licenses["MIT"]
+    else:
+        target = catalog_path.parent
     real_lstat = Path.lstat
 
     def link_metadata(path: Path) -> os.stat_result:
@@ -197,7 +209,8 @@ def test_catalog_rejects_link_or_reparse_metadata(
 
     monkeypatch.setattr(Path, "lstat", link_metadata)
 
-    with pytest.raises(StateError, match="regular non-link"):
+    expected = "regular non-link" if linked_entry != "parent" else "unsafe"
+    with pytest.raises(StateError, match=expected):
         licenses_module.verify_license_catalog(manifest, catalog_path)
 
 
@@ -207,7 +220,6 @@ def test_astrbot_derivative_rejects_permissive_licenses(license_name: str) -> No
         select_license(
             _manifest(),
             _request(profile="astrbot", license_name=license_name),
-            contains_astrbot_derivative=True,
         )
 
 
@@ -216,17 +228,20 @@ def test_original_non_astrbot_project_allows_permissive_licenses(license_name: s
     selection = select_license(
         _manifest(),
         _request(license_name=license_name),
-        contains_astrbot_derivative=False,
     )
 
     assert selection.spdx_id == license_name
 
 
 def test_explicit_derivative_flag_not_profile_name_controls_policy() -> None:
+    manifest = _manifest()
+    profiles = dict(manifest.profiles)
+    profiles["astrbot"] = replace(
+        profiles["astrbot"], contains_astrbot_derivative=False
+    )
     selection = select_license(
-        _manifest(),
+        replace(manifest, profiles=MappingProxyType(profiles)),
         _request(profile="astrbot", license_name="MIT"),
-        contains_astrbot_derivative=False,
     )
 
     assert selection.spdx_id == "MIT"
@@ -235,9 +250,7 @@ def test_explicit_derivative_flag_not_profile_name_controls_policy() -> None:
 def test_generation_request_omitted_license_defaults_to_agpl() -> None:
     request = GenerationRequest(profile="python", repository_name="sample-repo", year=2026)
 
-    selection = select_license(
-        _manifest(), request, contains_astrbot_derivative=False
-    )
+    selection = select_license(_manifest(), request)
 
     assert request.license == "AGPL-3.0-only"
     assert selection.spdx_id == "AGPL-3.0-only"
@@ -248,15 +261,12 @@ def test_unknown_license_fails_closed() -> None:
         select_license(
             _manifest(),
             _request(license_name="BSD-3-Clause"),
-            contains_astrbot_derivative=False,
         )
 
 
 def test_mit_output_replaces_only_canonical_placeholders_deterministically() -> None:
     request = _request(license_name="MIT")
-    selection = select_license(
-        _manifest(), request, contains_astrbot_derivative=False
-    )
+    selection = select_license(_manifest(), request)
 
     assert b"<year>" not in selection.output_bytes
     assert b"<copyright holders>" not in selection.output_bytes
@@ -270,7 +280,6 @@ def test_non_mit_output_remains_canonical_bytes(license_name: str) -> None:
     selection = select_license(
         _manifest(),
         _request(license_name=license_name),
-        contains_astrbot_derivative=False,
     )
 
     assert selection.output_bytes == selection.canonical_source_path.read_bytes()
@@ -278,9 +287,7 @@ def test_non_mit_output_remains_canonical_bytes(license_name: str) -> None:
 
 
 def test_selection_converts_to_one_ordinary_license_planned_file() -> None:
-    selection = select_license(
-        _manifest(), _request(), contains_astrbot_derivative=False
-    )
+    selection = select_license(_manifest(), _request())
 
     planned = selection.as_planned_file()
 
@@ -291,3 +298,27 @@ def test_selection_converts_to_one_ordinary_license_planned_file() -> None:
     assert planned.binary is False
     assert planned.rendered_bytes == selection.output_bytes
     assert planned.sha256 == selection.output_sha256
+
+
+def test_select_license_reuses_catalog_verified_bytes_across_source_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, _ = _copy_catalog(tmp_path)
+    source = manifest.licenses["MIT"]
+    original = source.read_bytes()
+    real_verify = licenses_module.verify_license_catalog
+
+    def verify_then_swap(candidate: TemplateManifest):
+        catalog = real_verify(candidate)
+        source.write_bytes(b"tampered\n")
+        return catalog
+
+    monkeypatch.setattr(licenses_module, "verify_license_catalog", verify_then_swap)
+
+    selection = licenses_module.select_license(
+        manifest, _request(license_name="MIT")
+    )
+
+    assert selection.canonical_sha256 == hashlib.sha256(original).hexdigest()
+    assert selection.output_bytes != source.read_bytes()
+    assert selection.output_sha256 == hashlib.sha256(selection.output_bytes).hexdigest()

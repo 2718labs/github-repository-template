@@ -3,10 +3,10 @@
   "token_prefix": "__2718LAB_",
   "token_suffix": "__",
   "profiles": {
-    "python": {"layers": ["blueprint/profiles/python"], "extends": []},
-    "astrbot": {"layers": ["blueprint/profiles/astrbot"], "extends": ["python"]},
-    "node": {"layers": ["blueprint/profiles/node"], "extends": []},
-    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"]}
+    "python": {"layers": ["blueprint/profiles/python"], "extends": [], "contains_astrbot_derivative": false},
+    "astrbot": {"layers": ["blueprint/profiles/astrbot"], "extends": ["python"], "contains_astrbot_derivative": true},
+    "node": {"layers": ["blueprint/profiles/node"], "extends": [], "contains_astrbot_derivative": false},
+    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"], "contains_astrbot_derivative": false}
   },
   "packs": {
     "automation-max": {"layers": ["blueprint/packs/automation-max"]},

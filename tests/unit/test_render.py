@@ -21,8 +21,10 @@ from template_tools.models import (
 )
 from template_tools.render import (
     TOKEN_PATTERN,
+    PlannedFile,
     PlannedState,
     RenderPlan,
+    attach_planned_files,
     materialize,
     plan_render,
 )
@@ -58,6 +60,7 @@ def _manifest(
             name=name,
             layers=tuple(LayerSpec((root / layer).resolve()) for layer in layers),
             extends=extends,
+            contains_astrbot_derivative=False,
         )
         for name, (layers, extends) in profile_data.items()
     }
@@ -86,6 +89,8 @@ def _manifest(
         allowed_overrides=MappingProxyType(dict(allowed_overrides or {})),
         removals=MappingProxyType(dict(removals or {})),
         action_lock=marker.resolve(),
+        manifest_sha256="0" * 64,
+        action_lock_sha256=hashlib.sha256(marker.read_bytes()).hexdigest(),
     )
 
 
@@ -639,6 +644,83 @@ def test_repeated_planning_has_identical_sorted_files_and_tree_digest(tmp_path: 
     assert len(first.tree_sha256) == 64
 
 
+def test_render_plan_binds_the_exact_normalized_generation_request(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    request = _request()
+
+    plan = plan_render(_manifest(tmp_path), request, tmp_path)
+
+    assert plan.request == request
+
+
+def test_attach_planned_files_adds_sorted_license_and_recomputes_tree(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/z.txt", "z")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+    payload = b"license\n"
+    license_file = PlannedFile(
+        output_path=PurePosixPath("LICENSE"),
+        source_path=tmp_path / "canonical-license.txt",
+        source_layer="license",
+        mode=0o644,
+        binary=False,
+        rendered_bytes=payload,
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+
+    combined = attach_planned_files(plan, (license_file,))
+
+    assert [item.output_path.as_posix() for item in combined.files] == ["LICENSE", "z.txt"]
+    assert combined.request == plan.request
+    assert combined.tree_sha256 != plan.tree_sha256
+    assert combined.state is None
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ("duplicate", "casefold", "prefix", "state", "mode", "hash", "token"),
+)
+def test_attach_planned_files_rejects_unsafe_or_unverified_additions(
+    tmp_path: Path, mutation: str
+) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+    payload = b"license\n"
+    candidate = PlannedFile(
+        output_path=PurePosixPath("LICENSE"),
+        source_path=tmp_path / "canonical-license.txt",
+        source_layer="license",
+        mode=0o644,
+        binary=False,
+        rendered_bytes=payload,
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    if mutation == "duplicate":
+        candidate = replace(candidate, output_path=PurePosixPath("a.txt"))
+    elif mutation == "casefold":
+        candidate = replace(candidate, output_path=PurePosixPath("A.TXT"))
+    elif mutation == "prefix":
+        candidate = replace(candidate, output_path=PurePosixPath("a.txt/child"))
+    elif mutation == "state":
+        candidate = replace(candidate, output_path=PurePosixPath(".2718lab"))
+    elif mutation == "mode":
+        candidate = replace(candidate, mode=0o600)
+    elif mutation == "hash":
+        candidate = replace(candidate, sha256="0" * 64)
+    else:
+        token_payload = b"__2718LAB_UNKNOWN__\n"
+        candidate = replace(
+            candidate,
+            rendered_bytes=token_payload,
+            sha256=hashlib.sha256(token_payload).hexdigest(),
+        )
+
+    with pytest.raises(RenderError):
+        attach_planned_files(plan, (candidate,))
+
+
 def test_tree_digest_excludes_absolute_source_root(tmp_path: Path) -> None:
     plans: list[RenderPlan] = []
     for name in ("one", "two"):
@@ -823,6 +905,7 @@ def test_materialize_cleans_staging_and_leaves_target_absent_on_hash_failure(
         ),
         tree_sha256=plan.tree_sha256,
         repository_root=plan.repository_root,
+        request=plan.request,
         state=_state(),
     )
     target = tmp_path / "generated"

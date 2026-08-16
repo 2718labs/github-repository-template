@@ -1,6 +1,8 @@
 """Contract tests for strict JSON-compatible template manifests."""
 
+import hashlib
 import json
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
@@ -61,6 +63,7 @@ def test_loads_valid_manifest_and_preserves_inherited_layer_order(tmp_path: Path
         "blueprint/profiles/node",
         "blueprint/profiles/web",
     )
+    assert manifest.profiles["python"].contains_astrbot_derivative is False
 
 
 def test_rejects_unknown_top_level_key(tmp_path: Path) -> None:
@@ -98,6 +101,13 @@ def test_rejects_non_json_syntax(tmp_path: Path) -> None:
     assert_invalid(manifest_path)
 
 
+def test_rejects_non_utf8_manifest_as_manifest_error(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "template.yaml"
+    manifest_path.write_bytes(b"\xff\n")
+
+    assert_invalid(manifest_path)
+
+
 @pytest.mark.parametrize("kind", ("missing", "invalid_json"))
 def test_parse_failure_does_not_leak_absolute_paths(tmp_path: Path, kind: str) -> None:
     manifest_path = tmp_path / "private" / "template.yaml"
@@ -123,7 +133,11 @@ def test_rejects_bool_as_schema_version(tmp_path: Path) -> None:
 
 def test_rejects_casefold_duplicate_profile_names(tmp_path: Path) -> None:
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    payload["profiles"]["Python"] = {"layers": ["blueprint/profiles/python"], "extends": []}
+    payload["profiles"]["Python"] = {
+        "layers": ["blueprint/profiles/python"],
+        "extends": [],
+        "contains_astrbot_derivative": False,
+    }
 
     assert_invalid(write_manifest(tmp_path, payload))
 
@@ -194,7 +208,11 @@ def test_handles_a_deep_profile_chain_without_recursion(tmp_path: Path) -> None:
     for index in reversed(range(1100)):
         name = f"profile-{index}"
         parents = [] if index == 0 else [f"profile-{index - 1}"]
-        profiles[name] = {"layers": ["blueprint/profiles/python"], "extends": parents}
+        profiles[name] = {
+            "layers": ["blueprint/profiles/python"],
+            "extends": parents,
+            "contains_astrbot_derivative": False,
+        }
     payload["profiles"] = profiles
 
     manifest = load_manifest(write_manifest(tmp_path, payload))
@@ -207,10 +225,26 @@ def test_resolves_diamond_inheritance_in_parent_declaration_order(tmp_path: Path
     for name in ("root", "left", "right", "top"):
         (tmp_path / "blueprint" / "profiles" / name).mkdir(parents=True, exist_ok=True)
     payload["profiles"] = {
-        "root": {"layers": ["blueprint/profiles/root"], "extends": []},
-        "left": {"layers": ["blueprint/profiles/left"], "extends": ["root"]},
-        "right": {"layers": ["blueprint/profiles/right"], "extends": ["root"]},
-        "top": {"layers": ["blueprint/profiles/top"], "extends": ["left", "right"]},
+        "root": {
+            "layers": ["blueprint/profiles/root"],
+            "extends": [],
+            "contains_astrbot_derivative": False,
+        },
+        "left": {
+            "layers": ["blueprint/profiles/left"],
+            "extends": ["root"],
+            "contains_astrbot_derivative": False,
+        },
+        "right": {
+            "layers": ["blueprint/profiles/right"],
+            "extends": ["root"],
+            "contains_astrbot_derivative": False,
+        },
+        "top": {
+            "layers": ["blueprint/profiles/top"],
+            "extends": ["left", "right"],
+            "contains_astrbot_derivative": False,
+        },
     }
 
     manifest = load_manifest(write_manifest(tmp_path, payload))
@@ -231,6 +265,7 @@ def test_generation_request_normalizes_generation_inputs() -> None:
         display_name="  Example   Project ",
         license=" MIT ",
         packs=("Fun", "automation-max"),
+        year=2026,
     )
 
     assert request.profile == "python"
@@ -260,7 +295,11 @@ def test_generation_request_rejects_non_string_profile() -> None:
 def test_generation_request_rejects_wrong_type_or_empty_required_input(
     field: str, value: object
 ) -> None:
-    arguments: dict[str, object] = {"profile": "python", "repository_name": "example-project"}
+    arguments: dict[str, object] = {
+        "profile": "python",
+        "repository_name": "example-project",
+        "year": 2026,
+    }
     arguments[field] = value
 
     with pytest.raises(ValueError):
@@ -269,7 +308,9 @@ def test_generation_request_rejects_wrong_type_or_empty_required_input(
 
 def test_generation_request_rejects_explicit_empty_package_import() -> None:
     with pytest.raises(ValueError, match="package_import"):
-        GenerationRequest(profile="python", repository_name="example-project", package_import="")
+        GenerationRequest(
+            profile="python", repository_name="example-project", package_import="", year=2026
+        )
 
 
 @pytest.mark.parametrize("field", ("repository_name", "package_import"))
@@ -278,6 +319,7 @@ def test_generation_request_rejects_non_ascii_identifiers(field: str) -> None:
         "profile": "python",
         "repository_name": "example-project",
         "package_import": "example_project",
+        "year": 2026,
     }
     arguments[field] = "café"
 
@@ -292,6 +334,7 @@ def test_generation_request_preserves_unicode_display_name_and_description() -> 
         display_name="示例 Café",
         description="面向研究者的 Café 工具",
         packs=["fun"],
+        year=2026,
     )
 
     assert request.display_name == "示例 Café"
@@ -313,13 +356,72 @@ def test_generation_request_normalizes_and_freezes_render_token_inputs() -> None
     assert request.year == 2026
 
 
-def test_generation_request_render_token_defaults_are_explicit_and_frozen() -> None:
-    request = GenerationRequest(profile="python", repository_name="example-project")
+def test_generation_request_requires_explicit_year() -> None:
+    with pytest.raises(ValueError, match="year"):
+        GenerationRequest(profile="python", repository_name="example-project")
 
-    assert request.github_owner == "2718labs"
-    assert request.default_branch == "main"
-    assert type(request.year) is int
-    assert 1970 <= request.year <= 9999
+
+@pytest.mark.parametrize("mutation", ("missing", "non_boolean"))
+def test_profile_requires_explicit_boolean_derivative_policy(
+    tmp_path: Path, mutation: str
+) -> None:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if mutation == "missing":
+        del payload["profiles"]["python"]["contains_astrbot_derivative"]
+    else:
+        payload["profiles"]["python"]["contains_astrbot_derivative"] = "false"
+
+    assert_invalid(write_manifest(tmp_path, payload))
+
+
+def test_load_manifest_binds_manifest_and_action_lock_digests(tmp_path: Path) -> None:
+    manifest_path = write_manifest(tmp_path)
+    action_lock = tmp_path / "governance" / "actions.lock.json"
+
+    manifest = load_manifest(manifest_path)
+
+    assert manifest.manifest_sha256 == hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    assert manifest.action_lock_sha256 == hashlib.sha256(action_lock.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("changed_read", ("manifest", "action_lock"))
+def test_load_manifest_rejects_identity_change_during_opened_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_read: str
+) -> None:
+    manifest_path = write_manifest(tmp_path)
+    real_fstat = os.fstat
+    calls = 0
+    changed_call = 2 if changed_read == "manifest" else 4
+
+    def changing_fstat(file_descriptor: int) -> os.stat_result:
+        nonlocal calls
+        result = real_fstat(file_descriptor)
+        calls += 1
+        if calls == changed_call:
+            values = list(result)
+            values[1] = result.st_ino + 1
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(os, "fstat", changing_fstat)
+
+    with pytest.raises(ManifestError, match="identity changed"):
+        load_manifest(manifest_path)
+
+
+def test_load_manifest_rejects_reparse_ancestor(tmp_path: Path) -> None:
+    real_root = tmp_path / "real"
+    manifest_path = write_manifest(real_root)
+    alias = tmp_path / "alias"
+    try:
+        os.symlink(real_root, alias, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlink creation unavailable: {error.__class__.__name__}")
+
+    with pytest.raises(ManifestError, match="unsafe") as captured:
+        load_manifest(alias / manifest_path.name)
+
+    assert str(tmp_path) not in str(captured.value)
 
 
 @pytest.mark.parametrize(

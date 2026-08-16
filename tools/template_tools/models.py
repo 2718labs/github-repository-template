@@ -6,7 +6,6 @@ import keyword
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import cast
 
@@ -87,7 +86,7 @@ def _normalize_default_branch(value: object) -> str:
 
 def _normalize_year(value: object) -> int:
     if value is None:
-        year = date.today().year
+        raise ValueError("year is required")
     elif type(value) is int:
         year = value
     elif isinstance(value, str) and value.isascii() and value.isdecimal():
@@ -113,6 +112,7 @@ class ProfileSpec:
     name: str
     layers: tuple[LayerSpec, ...]
     extends: tuple[str, ...]
+    contains_astrbot_derivative: bool
 
 
 @dataclass(frozen=True)
@@ -140,6 +140,8 @@ class TemplateManifest:
     allowed_overrides: Mapping[str, object]
     removals: Mapping[str, object]
     action_lock: Path
+    manifest_sha256: str
+    action_lock_sha256: str
 
     def layers_for(self, profile_name: str) -> tuple[LayerSpec, ...]:
         """Return inherited profile layers in deterministic, stable first-seen order."""

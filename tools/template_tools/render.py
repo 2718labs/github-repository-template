@@ -10,7 +10,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -54,6 +54,7 @@ class RenderPlan:
     files: tuple[PlannedFile, ...]
     tree_sha256: str
     repository_root: Path
+    request: GenerationRequest
     state: PlannedState | None = None
 
 
@@ -106,6 +107,11 @@ _BINARY_SUFFIXES = frozenset(
 
 def _invalid(message: str) -> RenderError:
     return RenderError(message)
+
+
+def _runtime_value(value: object) -> object:
+    """Erase static type knowledge for fail-closed runtime boundary checks."""
+    return value
 
 
 def _validate_layer_namespaces(manifest: TemplateManifest) -> None:
@@ -391,15 +397,56 @@ def plan_render(
             casefold_paths[casefold] = output
 
     files = tuple(planned[path] for path in sorted(planned))
-    return RenderPlan(files=files, tree_sha256=_tree_sha256(files), repository_root=root)
+    return RenderPlan(
+        files=files,
+        tree_sha256=_tree_sha256(files),
+        repository_root=root,
+        request=request,
+    )
 
 
-def _validate_plan(plan: RenderPlan) -> None:
+def attach_planned_files(
+    plan: RenderPlan, additions: tuple[PlannedFile, ...]
+) -> RenderPlan:
+    """Attach ordinary planned files after strict validation."""
+    if plan.state is not None:
+        raise _invalid("cannot attach ordinary files after state")
+    raw_additions = _runtime_value(additions)
+    if not isinstance(raw_additions, tuple) or any(
+        not isinstance(item, PlannedFile) for item in cast(tuple[object, ...], raw_additions)
+    ):
+        raise _invalid("additions must be a tuple of planned files")
+    existing = _validate_ordinary_files(plan.files, plan.tree_sha256)
+    validated_additions = cast(tuple[PlannedFile, ...], raw_additions)
+    files = tuple(
+        sorted((*existing, *validated_additions), key=lambda item: item.output_path.as_posix())
+    )
+    tree_sha256 = _tree_sha256(files)
+    _validate_ordinary_files(files, tree_sha256)
+    return replace(plan, files=files, tree_sha256=tree_sha256)
+
+
+def _validate_ordinary_files(files: object, tree_sha256: object) -> tuple[PlannedFile, ...]:
+    if not isinstance(files, tuple):
+        raise _invalid("plan files must be a tuple")
+    planned_files: list[PlannedFile] = []
     previous = ""
     casefold_paths: set[str] = set()
     state_path = _STATE_PATH.as_posix().casefold()
-    for item in plan.files:
-        output = normalize_output_path(item.output_path.as_posix()).as_posix()
+    for raw_item in cast(tuple[object, ...], files):
+        if not isinstance(raw_item, PlannedFile):
+            raise _invalid("plan contains a non-planned file")
+        item = raw_item
+        raw_output_path = _runtime_value(item.output_path)
+        if not isinstance(raw_output_path, PurePosixPath):
+            raise _invalid("plan contains a non-path output")
+        try:
+            normalized = normalize_output_path(raw_output_path.as_posix())
+        except PathSafetyError:
+            raise _invalid("plan contains an unsafe output path") from None
+        if normalized != raw_output_path:
+            raise _invalid("plan contains a non-normalized output path")
+        output = normalized.as_posix()
         if previous and output <= previous:
             raise _invalid("plan paths are not strictly sorted")
         previous = output
@@ -421,10 +468,22 @@ def _validate_plan(plan: RenderPlan) -> None:
         casefold_paths.add(output_casefold)
         if item.mode not in {0o644, 0o755}:
             raise _invalid("plan contains a non-canonical file mode")
-        if hashlib.sha256(item.rendered_bytes).hexdigest() != item.sha256:
+        raw_payload = _runtime_value(item.rendered_bytes)
+        if not isinstance(raw_payload, bytes):
+            raise _invalid("plan contains a non-bytes payload")
+        if hashlib.sha256(raw_payload).hexdigest() != item.sha256:
             raise _invalid(f"planned file hash mismatch: {output}")
-    if _tree_sha256(plan.files) != plan.tree_sha256:
+        if TOKEN_PATTERN.search(raw_payload) is not None:
+            raise _invalid(f"planned file contains an unresolved token: {output}")
+        planned_files.append(item)
+    result = tuple(planned_files)
+    if _tree_sha256(result) != tree_sha256:
         raise _invalid("plan tree hash mismatch")
+    return result
+
+
+def _validate_plan(plan: RenderPlan) -> None:
+    _validate_ordinary_files(plan.files, plan.tree_sha256)
     if plan.state is None:
         raise _invalid("state payload required for materialization")
     if hashlib.sha256(plan.state.rendered_bytes).hexdigest() != plan.state.sha256:

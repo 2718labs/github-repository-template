@@ -3,9 +3,9 @@
   "token_prefix": "__2718LAB_",
   "token_suffix": "__",
   "profiles": {
-    "python": {"layers": ["blueprint/profiles/python"], "extends": []},
-    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"]},
-    "node": {"layers": ["blueprint/profiles/node"], "extends": []}
+    "python": {"layers": ["blueprint/profiles/python"], "extends": [], "contains_astrbot_derivative": false},
+    "web": {"layers": ["blueprint/profiles/web"], "extends": ["node"], "contains_astrbot_derivative": false},
+    "node": {"layers": ["blueprint/profiles/node"], "extends": [], "contains_astrbot_derivative": false}
   },
   "packs": {
     "automation-max": {"layers": ["blueprint/packs/automation-max"]},
