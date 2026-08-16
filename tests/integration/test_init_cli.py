@@ -18,6 +18,7 @@ from typing import Any, cast
 import pytest
 import template_tools.cli as cli_module
 import template_tools.paths as paths_module
+import template_tools.render as render_module
 from template_tools.cli import generator_main
 from template_tools.models import GenerationRequest, TemplateManifest
 from template_tools.render import RenderPlan
@@ -819,6 +820,111 @@ def test_stable_blueprint_modify_read_restore_exits_thirteen_without_publish(
     stdout, stderr = capfd.readouterr()
     assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
     assert "Traceback" not in stderr
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("dry_run", (False, True), ids=("write", "dry-run"))
+def test_selected_layer_stable_remove_enumerate_restore_exits_thirteen_without_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    dry_run: bool,
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"stable enumeration {dry_run}")
+    layer = repository / "blueprint" / "core"
+    source = layer / "README.md"
+    held = tmp_path / f"held README {dry_run}.md"
+    target = tmp_path / f"generated after stable enumeration {dry_run}"
+    original_iter_regular_files = render_module.iter_regular_files
+    triggered = False
+
+    def omitting_iter_regular_files(candidate: Path) -> list[Path]:
+        nonlocal triggered
+        if not triggered and Path(os.path.abspath(candidate)) == Path(os.path.abspath(layer)):
+            triggered = True
+            source.replace(held)
+            try:
+                return original_iter_regular_files(candidate)
+            finally:
+                held.replace(source)
+        return original_iter_regular_files(candidate)
+
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    monkeypatch.setattr(render_module, "iter_regular_files", omitting_iter_regular_files)
+    arguments = [*_arguments(target), "--json"]
+    if dry_run:
+        arguments.append("--dry-run")
+
+    code = generator_main(arguments)
+
+    assert triggered
+    assert code == 13
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
+    assert "Traceback" not in stderr
+    assert source.is_file()
+    assert not held.exists()
+    assert not target.exists()
+
+
+def test_selected_layer_transient_untracked_add_read_remove_exits_thirteen_without_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name="transient selected layer add")
+    transient = repository / "blueprint" / "core" / "transient-untracked.txt"
+    target = tmp_path / "generated from transient selected layer add"
+    original_build_plan = cli_module._build_plan  # pyright: ignore[reportPrivateUsage]
+
+    def transient_build_plan(*args: Any, **kwargs: Any) -> RenderPlan:
+        transient.write_text("transient\n", encoding="utf-8")
+        try:
+            return original_build_plan(*args, **kwargs)
+        finally:
+            transient.unlink(missing_ok=True)
+
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    monkeypatch.setattr(cli_module, "_build_plan", transient_build_plan)
+
+    code = generator_main([*_arguments(target), "--json"])
+
+    assert code == 13
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
+    assert "Traceback" not in stderr
+    assert not transient.exists()
+    assert not target.exists()
+
+
+def test_selected_layer_stable_sentinel_replace_restore_exits_thirteen_without_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name="stable sentinel replacement")
+    sentinel = repository / "blueprint" / "packs" / "automation-max" / ".2718lab-pack"
+    original = sentinel.read_bytes()
+    target = tmp_path / "generated from stable sentinel replacement"
+    original_build_plan = cli_module._build_plan  # pyright: ignore[reportPrivateUsage]
+
+    def replaced_build_plan(*args: Any, **kwargs: Any) -> RenderPlan:
+        sentinel.write_bytes(original + b"transient replacement\n")
+        try:
+            return original_build_plan(*args, **kwargs)
+        finally:
+            sentinel.write_bytes(original)
+
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    monkeypatch.setattr(cli_module, "_build_plan", replaced_build_plan)
+
+    code = generator_main([*_arguments(target), "--json"])
+
+    assert code == 13
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
+    assert "Traceback" not in stderr
+    assert sentinel.read_bytes() == original
     assert not target.exists()
 
 

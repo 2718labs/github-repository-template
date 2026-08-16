@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from template_tools.errors import PathSafetyError, RenderError
+from template_tools.errors import PathSafetyError, RenderError, StateError
 from template_tools.models import GenerationRequest, ProfileSpec, TemplateManifest
 from template_tools.paths import (
     ensure_safe_target,
@@ -249,6 +249,32 @@ def _read_source(
     return result.data, stat.S_IMODE(result.metadata.st_mode)
 
 
+def _source_relative(root: Path, source: Path) -> str:
+    try:
+        return Path(os.path.abspath(source)).relative_to(Path(os.path.abspath(root))).as_posix()
+    except (OSError, ValueError):
+        raise StateError("selected layer source is outside the initial authority") from None
+
+
+def _validate_selected_layer_source_set(
+    manifest: TemplateManifest,
+    root: Path,
+    layer_path: Path,
+    observed: list[Path],
+) -> None:
+    authority = manifest.source_authority
+    if authority is None:
+        return
+    expected_files = getattr(authority, "expected_files", None)
+    if not callable(expected_files):
+        raise StateError("initial authority has no selected-layer entry set")
+    expected = cast(tuple[Path, ...], expected_files(layer_path))
+    expected_paths = tuple(sorted(_source_relative(root, source) for source in expected))
+    observed_paths = tuple(sorted(_source_relative(root, source) for source in observed))
+    if observed_paths != expected_paths:
+        raise StateError("selected layer source set does not match initial authority")
+
+
 def _render_content(
     raw: bytes, output_path: PurePosixPath, tokens: Mapping[bytes, bytes]
 ) -> tuple[bool, bytes]:
@@ -337,7 +363,10 @@ def plan_render(
             removals_applied.add(layer_name)
 
         ensure_within(root, layer_path)
-        for source in iter_regular_files(layer_path):
+        sources = iter_regular_files(layer_path)
+        _validate_selected_layer_source_set(manifest, root, layer_path, sources)
+        for source in sources:
+            raw, source_mode = _read_source(manifest, root, source)
             if source.name in _SOURCE_ONLY_SENTINELS:
                 continue
             relative = source.relative_to(layer_path.resolve(strict=False)).as_posix()
@@ -360,7 +389,6 @@ def plan_render(
                     raise _invalid(f"duplicate output in layer {layer_name}: {output}")
                 if output not in overrides.get(layer_name, frozenset()):
                     raise _invalid(f"undeclared collision in layer {layer_name}: {output}")
-            raw, source_mode = _read_source(manifest, root, source)
             binary, rendered = _render_content(raw, output_path, tokens)
             mode = 0o755 if source_mode == 0o755 else 0o644
             digest = hashlib.sha256(rendered).hexdigest()

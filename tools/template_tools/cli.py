@@ -65,6 +65,15 @@ class _SourceAuthoritySnapshot:
     commit: str
     entries: tuple[_AuthorityEntry, ...]
 
+    def expected_files(self, directory: Path) -> tuple[Path, ...]:
+        relative_directory = _relative_authority_path(self.repository_root, directory)
+        prefix = f"{relative_directory}/"
+        return tuple(
+            self.repository_root.joinpath(*entry.path.split("/"))
+            for entry in self.entries
+            if entry.path.startswith(prefix)
+        )
+
     def read(self, path: Path, *, label: str) -> AuthorityRead:
         relative = _relative_authority_path(self.repository_root, path)
         entry = next((item for item in self.entries if item.path == relative), None)
