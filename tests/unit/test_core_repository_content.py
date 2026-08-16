@@ -295,6 +295,41 @@ def test_language_entrypoints_are_reciprocal(repository_root: Path) -> None:
     assert "[English](README.md) | [简体中文](README.zh-CN.md)" in chinese
 
 
+@pytest.mark.parametrize(
+    ("repository_root", "owner", "private_route"),
+    (
+        (
+            CORE,
+            "__2718LAB_CODEOWNERS__",
+            "https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__"
+            "/security/advisories/new",
+        ),
+        (
+            ROOT,
+            "@2718labs/maintainers",
+            "https://github.com/2718labs/github-repository-template/security/advisories/new",
+        ),
+    ),
+    ids=("blueprint", "mother"),
+)
+def test_conduct_enforcement_has_an_explicit_owner_and_confidential_route(
+    repository_root: Path, owner: str, private_route: str
+) -> None:
+    conduct = (repository_root / "CODE_OF_CONDUCT.md").read_text(encoding="utf-8")
+    maintainers = (repository_root / "MAINTAINERS.md").read_text(encoding="utf-8")
+    lowered_conduct = conduct.casefold()
+    lowered_maintainers = maintainers.casefold()
+
+    for document in (conduct, maintainers):
+        assert owner in document
+        assert private_route in document
+    assert "public issue" in lowered_conduct
+    assert "public discussion" in lowered_conduct
+    assert "conduct report" in lowered_conduct
+    assert "does not prove" in lowered_maintainers
+    assert "private reporting" in lowered_maintainers
+
+
 @pytest.mark.parametrize("repository_root", (CORE, ROOT), ids=("blueprint", "mother"))
 def test_citation_has_exact_key_contract(repository_root: Path) -> None:
     citation = load_json_yaml(repository_root / "CITATION.cff")

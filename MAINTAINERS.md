@@ -1,10 +1,16 @@
 # Maintainers
 
-## Organization maintainer team
+## Configured enforcement owner
 
-The organization maintainer team owns triage, CODEOWNER review, security response, and release
-approval. Generated repositories must replace role vacancies through the decision process in
-[GOVERNANCE.md](GOVERNANCE.md), not through an undocumented ownership transfer.
+`@2718labs/maintainers` is the local default owner for triage, CODEOWNER review, security and conduct
+response, and release approval. Confidential reports use
+[GitHub private reporting](https://github.com/2718labs/github-repository-template/security/advisories/new).
+
+The checked-in owner and route are local configuration only. Their presence does not prove that the
+team exists, has write access, or that private reporting is enabled. Remote acceptance must verify
+all three. If the route is unavailable, do not fall back to a public issue or public discussion.
+Role vacancies follow the decision process in [GOVERNANCE.md](GOVERNANCE.md), not an undocumented
+ownership transfer.
 
 ## Responsibilities
 
