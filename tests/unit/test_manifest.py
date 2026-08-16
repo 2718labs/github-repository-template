@@ -299,6 +299,56 @@ def test_generation_request_preserves_unicode_display_name_and_description() -> 
     assert request.packs == ("fun",)
 
 
+def test_generation_request_normalizes_and_freezes_render_token_inputs() -> None:
+    request = GenerationRequest(
+        profile="python",
+        repository_name="example-project",
+        github_owner=" 2718Labs ",
+        default_branch=" Feature/Template ",
+        year="2026",
+    )
+
+    assert request.github_owner == "2718labs"
+    assert request.default_branch == "feature/template"
+    assert request.year == 2026
+
+
+def test_generation_request_render_token_defaults_are_explicit_and_frozen() -> None:
+    request = GenerationRequest(profile="python", repository_name="example-project")
+
+    assert request.github_owner == "2718labs"
+    assert request.default_branch == "main"
+    assert type(request.year) is int
+    assert 1970 <= request.year <= 9999
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("github_owner", ""),
+        ("github_owner", "owner/name"),
+        ("github_owner", 1),
+        ("default_branch", ""),
+        ("default_branch", "../main"),
+        ("default_branch", 1),
+        ("year", True),
+        ("year", "twenty"),
+        ("year", 1969),
+        ("year", 10000),
+    ),
+)
+def test_generation_request_rejects_invalid_render_token_inputs(field: str, value: object) -> None:
+    arguments: dict[str, object] = {
+        "profile": "python",
+        "repository_name": "example-project",
+        "year": 2026,
+    }
+    arguments[field] = value
+
+    with pytest.raises(ValueError, match=field):
+        GenerationRequest(**cast(object, arguments))  # type: ignore[arg-type]
+
+
 def test_rejects_casefold_duplicate_default_packs(tmp_path: Path) -> None:
     payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
     payload["defaults"]["packs"] = ["fun", "fun"]

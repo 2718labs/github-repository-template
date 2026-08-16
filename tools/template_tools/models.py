@@ -6,6 +6,7 @@ import keyword
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import cast
 
@@ -16,6 +17,8 @@ _DASHES = re.compile(r"-+")
 _IMPORT_SEPARATOR = re.compile(r"[^a-z0-9_]+")
 _UNDERSCORES = re.compile(r"_+")
 _LOGICAL_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+_GITHUB_OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\Z")
+_GIT_BRANCH = re.compile(r"[a-z0-9][a-z0-9._/-]*\Z")
 
 
 def _required_string(value: object, label: str) -> str:
@@ -58,6 +61,42 @@ def _normalize_packs(value: object) -> tuple[str, ...]:
         seen_packs.add(normalized_pack)
         packs.append(normalized_pack)
     return tuple(packs)
+
+
+def _normalize_github_owner(value: object) -> str:
+    owner = _required_string(value, "github_owner").strip().casefold()
+    if not owner.isascii() or _GITHUB_OWNER.fullmatch(owner) is None:
+        raise ValueError("github_owner must be a valid GitHub owner name")
+    return owner
+
+
+def _normalize_default_branch(value: object) -> str:
+    branch = _required_string(value, "default_branch").strip().casefold()
+    invalid_segment = any(segment in {"", ".", ".."} for segment in branch.split("/"))
+    if (
+        not branch.isascii()
+        or _GIT_BRANCH.fullmatch(branch) is None
+        or invalid_segment
+        or ".." in branch
+        or "@{" in branch
+        or branch.endswith((".", "/"))
+    ):
+        raise ValueError("default_branch must be a safe Git branch name")
+    return branch
+
+
+def _normalize_year(value: object) -> int:
+    if value is None:
+        year = date.today().year
+    elif type(value) is int:
+        year = value
+    elif isinstance(value, str) and value.isascii() and value.isdecimal():
+        year = int(value)
+    else:
+        raise ValueError("year must be an integer from 1970 through 9999")
+    if not 1970 <= year <= 9999:
+        raise ValueError("year must be an integer from 1970 through 9999")
+    return year
 
 
 @dataclass(frozen=True)
@@ -141,6 +180,9 @@ class GenerationRequest:
     description: str = ""
     license: str = "AGPL-3.0-only"
     packs: tuple[str, ...] | list[str] = ()
+    github_owner: str = "2718labs"
+    default_branch: str = "main"
+    year: int | str | None = None
 
     def __post_init__(self) -> None:
         profile = _normalize_logical_name(self.profile, "profile")
@@ -160,6 +202,9 @@ class GenerationRequest:
             raise ValueError("license must not be empty")
 
         packs = _normalize_packs(self.packs)
+        github_owner = _normalize_github_owner(self.github_owner)
+        default_branch = _normalize_default_branch(self.default_branch)
+        year = _normalize_year(self.year)
 
         object.__setattr__(self, "profile", profile)
         object.__setattr__(self, "repository_name", repository_name)
@@ -168,3 +213,6 @@ class GenerationRequest:
         object.__setattr__(self, "description", description)
         object.__setattr__(self, "license", license_name)
         object.__setattr__(self, "packs", packs)
+        object.__setattr__(self, "github_owner", github_owner)
+        object.__setattr__(self, "default_branch", default_branch)
+        object.__setattr__(self, "year", year)
