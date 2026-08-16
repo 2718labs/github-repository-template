@@ -97,7 +97,7 @@
         "label": "Minimal reproduction",
         "placeholder": "1. Configure ...\n2. Send ...\n3. Observe ..."
       },
-      "id": "minimal_reproduction",
+      "id": "reproduction",
       "type": "textarea",
       "validations": {
         "required": true
@@ -105,21 +105,10 @@
     },
     {
       "attributes": {
-        "description": "What should have happened?",
-        "label": "Expected behavior"
+        "description": "State both the expected and actual outcomes.",
+        "label": "Expected and actual behavior"
       },
-      "id": "expected_behavior",
-      "type": "textarea",
-      "validations": {
-        "required": true
-      }
-    },
-    {
-      "attributes": {
-        "description": "What happened instead?",
-        "label": "Actual behavior"
-      },
-      "id": "actual_behavior",
+      "id": "behavior",
       "type": "textarea",
       "validations": {
         "required": true
@@ -128,10 +117,10 @@
     {
       "attributes": {
         "description": "Paste the relevant logs after removing tokens, IDs, private paths, and personal data.",
-        "label": "Redacted logs",
+        "label": "Redacted evidence",
         "render": "shell"
       },
-      "id": "redacted_logs",
+      "id": "logs",
       "type": "textarea",
       "validations": {
         "required": true
@@ -139,18 +128,15 @@
     },
     {
       "attributes": {
-        "label": "Submission checklist",
+        "label": "Acknowledgement",
         "options": [
           {
-            "label": "I searched existing issues for this problem.",
-            "required": true
-          },
-          {
-            "label": "I removed credentials, private data, and sensitive logs.",
+            "label": "I searched existing issues and removed secrets and private data.",
             "required": true
           }
         ]
       },
+      "id": "acknowledgement",
       "type": "checkboxes"
     }
   ],

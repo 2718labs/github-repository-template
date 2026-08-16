@@ -283,7 +283,7 @@ git commit -m "feat: add python project profile"
 - [ ] `metadata.yaml` must render these keys with consistent values:
 
 ```yaml
-name: __2718LAB_REPOSITORY_NAME__
+name: __2718LAB_PACKAGE_IMPORT__
 display_name: __2718LAB_DISPLAY_NAME__
 desc: __2718LAB_DESCRIPTION__
 version: 0.1.0

@@ -25,18 +25,16 @@ def _metadata() -> tuple[dict[str, str], dict[str, str]]:
 def test_metadata_and_package_versions_are_consistent() -> None:
     metadata, raw_metadata = _metadata()
     assert metadata == {
-        "name": "__2718LAB_REPOSITORY_NAME__",
+        "name": "__2718LAB_PACKAGE_IMPORT__",
         "display_name": "__2718LAB_DISPLAY_NAME__",
         "desc": "__2718LAB_DESCRIPTION__",
         "version": "0.1.0",
         "author": "2718lab contributors",
-        "repo": (
-            "https://github.com/__2718LAB_GITHUB_OWNER__/"
-            "__2718LAB_REPOSITORY_NAME__"
-        ),
+        "repo": ("https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__"),
         "astrbot_version": ">=4.0.0",
     }
     assert raw_metadata["astrbot_version"] == '">=4.0.0"'
+    assert metadata["name"].isidentifier()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package = importlib.import_module("__2718LAB_PACKAGE_IMPORT__")
     assert project["project"]["version"] == metadata["version"] == package.__version__

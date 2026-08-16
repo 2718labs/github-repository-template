@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import keyword
 import os
 import re
 import shutil
@@ -22,6 +23,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "blueprint" / "profiles" / "astrbot"
 VERSION = "0.1.0"
+ACCEPTED_CORE_COMMIT = "37437f713abf3f9f99e5926ba11189659b92dafd"
+CORE_BUG_FORM_PATH = "blueprint/core/.github/ISSUE_TEMPLATE/bug.yml"
 PROFILE_FILES = {
     ".2718lab-profile",
     ".github/ISSUE_TEMPLATE/bug.yml",
@@ -35,17 +38,19 @@ PROFILE_FILES = {
     "tests/test_metadata.py",
     "webui/README.md",
 }
-REQUIRED_BUG_FIELDS = {
+CORE_BUG_FIELDS = {
+    "platform",
+    "reproduction",
+    "behavior",
+    "logs",
+    "acknowledgement",
+}
+ASTRBOT_BUG_FIELDS = {
     "plugin_version",
     "astrbot_version",
     "deployment_method",
-    "platform",
     "adapter",
     "operating_system",
-    "minimal_reproduction",
-    "expected_behavior",
-    "actual_behavior",
-    "redacted_logs",
 }
 SUPPORTED_TOKENS = {
     "__2718LAB_DESCRIPTION__",
@@ -63,7 +68,10 @@ def _environment() -> dict[str, str]:
 
 
 def _generate(
-    source_root: Path, target: Path, license_name: str
+    source_root: Path,
+    target: Path,
+    license_name: str,
+    repository_name: str = "astrbot_plugin_sample",
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -72,7 +80,7 @@ def _generate(
             "--profile",
             "astrbot",
             "--name",
-            "astrbot_plugin_sample",
+            repository_name,
             "--description",
             "An example AstrBot plugin.",
             "--owner",
@@ -93,6 +101,24 @@ def _generate(
         text=True,
         shell=False,
     )
+
+
+def _accepted_core_bug_form() -> dict[str, object]:
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "show",
+            f"{ACCEPTED_CORE_COMMIT}:{CORE_BUG_FORM_PATH}",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return cast(dict[str, object], json.loads(result.stdout))
 
 
 def _git(repository: Path, *arguments: str) -> None:
@@ -151,9 +177,7 @@ def committed_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def rendered_astrbot(
-    tmp_path_factory: pytest.TempPathFactory, committed_source: Path
-) -> Path:
+def rendered_astrbot(tmp_path_factory: pytest.TempPathFactory, committed_source: Path) -> Path:
     target = tmp_path_factory.mktemp("astrbot-profile") / "generated"
     result = _generate(committed_source, target, "AGPL-3.0-only")
     assert result.returncode == 0, result.stderr
@@ -162,11 +186,7 @@ def rendered_astrbot(
 
 
 def test_source_profile_has_only_the_frozen_file_set_and_safe_tokens() -> None:
-    actual = {
-        path.relative_to(PROFILE).as_posix()
-        for path in PROFILE.rglob("*")
-        if path.is_file()
-    }
+    actual = {path.relative_to(PROFILE).as_posix() for path in PROFILE.rglob("*") if path.is_file()}
     assert actual == PROFILE_FILES
 
     token_pattern = re.compile(r"__2718LAB_[A-Z0-9_]+__")
@@ -186,15 +206,12 @@ def test_source_profile_has_only_the_frozen_file_set_and_safe_tokens() -> None:
 def test_metadata_schema_requirements_and_versions_are_exact() -> None:
     metadata, raw_metadata = _simple_yaml_mapping(PROFILE / "metadata.yaml")
     assert metadata == {
-        "name": "__2718LAB_REPOSITORY_NAME__",
+        "name": "__2718LAB_PACKAGE_IMPORT__",
         "display_name": "__2718LAB_DISPLAY_NAME__",
         "desc": "__2718LAB_DESCRIPTION__",
         "version": VERSION,
         "author": "2718lab contributors",
-        "repo": (
-            "https://github.com/__2718LAB_GITHUB_OWNER__/"
-            "__2718LAB_REPOSITORY_NAME__"
-        ),
+        "repo": ("https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__"),
         "astrbot_version": ">=4.0.0",
     }
     assert raw_metadata["astrbot_version"] == '">=4.0.0"'
@@ -245,38 +262,48 @@ def test_profile_ci_is_canonical_argv_data_with_deterministic_artifacts() -> Non
     for command in cast(list[object], raw_commands):
         assert isinstance(command, list) and command
         assert all(
-            isinstance(argument, str) and argument
-            for argument in cast(list[object], command)
+            isinstance(argument, str) and argument for argument in cast(list[object], command)
         )
 
 
 def test_bug_form_is_valid_yaml_json_and_a_required_structural_superset() -> None:
     form = json.loads((PROFILE / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_bytes())
+    core_form = _accepted_core_bug_form()
     assert form["labels"] == ["type:bug"]
     assert not any(
-        label.startswith(("priority:", "status:", "resolution:"))
-        for label in form["labels"]
+        label.startswith(("priority:", "status:", "resolution:")) for label in form["labels"]
     )
     fields = {item["id"]: item for item in form["body"] if "id" in item}
-    assert set(fields) >= REQUIRED_BUG_FIELDS
-    for field_id in REQUIRED_BUG_FIELDS:
+    core_fields = {
+        item["id"]: item for item in cast(list[dict[str, Any]], core_form["body"]) if "id" in item
+    }
+    assert set(core_fields) == CORE_BUG_FIELDS
+    assert set(fields) >= CORE_BUG_FIELDS | ASTRBOT_BUG_FIELDS
+    for field_id in ASTRBOT_BUG_FIELDS | {"platform", "reproduction", "behavior", "logs"}:
         assert fields[field_id]["validations"] == {"required": True}
-    assert fields["platform"]["type"] == "dropdown"
-    assert fields["platform"]["attributes"]["options"] == [
-        "Windows",
-        "Linux",
-        "macOS",
-        "Web",
-        "AstrBot",
-        "Other / not applicable",
-    ]
-    assert form["body"][-1]["type"] == "checkboxes"
-    assert all(option["required"] is True for option in form["body"][-1]["attributes"]["options"])
+    for field_id, core_field in core_fields.items():
+        profile_field = fields[field_id]
+        assert profile_field["type"] == core_field["type"]
+        if core_field.get("validations", {}).get("required", False):
+            assert profile_field.get("validations", {}).get("required") is True
+    assert (
+        fields["platform"]["attributes"]["options"]
+        == core_fields["platform"]["attributes"]["options"]
+    )
+    core_acknowledgements = {
+        option["label"]: option
+        for option in core_fields["acknowledgement"]["attributes"]["options"]
+    }
+    profile_acknowledgements = {
+        option["label"]: option for option in fields["acknowledgement"]["attributes"]["options"]
+    }
+    assert set(profile_acknowledgements) >= set(core_acknowledgements)
+    for label, core_option in core_acknowledgements.items():
+        if core_option.get("required", False):
+            assert profile_acknowledgements[label].get("required") is True
 
 
-def test_non_agpl_is_rejected_before_publication(
-    tmp_path: Path, committed_source: Path
-) -> None:
+def test_non_agpl_is_rejected_before_publication(tmp_path: Path, committed_source: Path) -> None:
     target = tmp_path / "must-not-exist"
     result = _generate(committed_source, target, "MIT")
     assert result.returncode == 13
@@ -378,12 +405,8 @@ def test_rendered_main_imports_registers_and_returns_async_result(
         "priority": 0,
         "desc": None,
     }
-    event_type = cast(
-        type[Any], sys.modules["astrbot.api.event"].__dict__["AstrMessageEvent"]
-    )
-    state = json.loads(
-        (rendered_astrbot / ".2718lab" / "template-state.json").read_bytes()
-    )
+    event_type = cast(type[Any], sys.modules["astrbot.api.event"].__dict__["AstrMessageEvent"])
+    state = json.loads((rendered_astrbot / ".2718lab" / "template-state.json").read_bytes())
     assert asyncio.run(_collect(plugin.hello(event_type()))) == [
         _PlainResult(f"Hello from {state['inputs']['display_name']}!")
     ]
@@ -395,20 +418,16 @@ def test_rendered_main_imports_registers_and_returns_async_result(
 def test_rendered_metadata_tokens_package_and_profile_tests(
     rendered_astrbot: Path,
 ) -> None:
-    state = json.loads(
-        (rendered_astrbot / ".2718lab" / "template-state.json").read_bytes()
-    )
+    state = json.loads((rendered_astrbot / ".2718lab" / "template-state.json").read_bytes())
     metadata, raw_metadata = _simple_yaml_mapping(rendered_astrbot / "metadata.yaml")
     inputs = state["inputs"]
     assert metadata == {
-        "name": inputs["repository_name"],
+        "name": inputs["package_import"],
         "display_name": inputs["display_name"],
         "desc": inputs["description"],
         "version": VERSION,
         "author": "2718lab contributors",
-        "repo": (
-            f"https://github.com/{inputs['github_owner']}/{inputs['repository_name']}"
-        ),
+        "repo": (f"https://github.com/{inputs['github_owner']}/{inputs['repository_name']}"),
         "astrbot_version": ">=4.0.0",
     }
     assert raw_metadata["astrbot_version"] == '">=4.0.0"'
@@ -429,3 +448,28 @@ def test_rendered_metadata_tokens_package_and_profile_tests(
     assert not list(rendered_astrbot.rglob("__pycache__"))
     assert not list(rendered_astrbot.rglob("*.pyc"))
     assert not list(rendered_astrbot.rglob("*.zip"))
+
+
+def test_hyphenated_repository_renders_importable_metadata_name(
+    tmp_path: Path, committed_source: Path
+) -> None:
+    target = tmp_path / "hyphenated-astrbot-plugin"
+    result = _generate(
+        committed_source,
+        target,
+        "AGPL-3.0-only",
+        repository_name="astrbot-plugin-sample",
+    )
+    assert result.returncode == 0, result.stderr
+
+    state = json.loads((target / ".2718lab" / "template-state.json").read_bytes())
+    inputs = state["inputs"]
+    metadata, _ = _simple_yaml_mapping(target / "metadata.yaml")
+    assert inputs["repository_name"] == "astrbot-plugin-sample"
+    assert inputs["package_import"] == "astrbot_plugin_sample"
+    assert metadata["name"] == inputs["package_import"]
+    assert metadata["name"].isidentifier()
+    assert not keyword.iskeyword(metadata["name"])
+    assert metadata["repo"] == (
+        f"https://github.com/{inputs['github_owner']}/{inputs['repository_name']}"
+    )
