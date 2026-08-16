@@ -9,7 +9,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "tools" / "init.py"
 UV = os.environ.get("UV_EXECUTABLE") or shutil.which("uv")
