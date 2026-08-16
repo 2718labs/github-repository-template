@@ -1,6 +1,4 @@
 import ast
-import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -51,26 +49,14 @@ def test_posix_wrapper_is_tracked_executable() -> None:
     assert result.stdout.startswith("100755 ")
 
 
-@pytest.mark.parametrize(
-    ("tool", "arguments"),
-    (("pwsh", ("-NoProfile", "-File", "scripts/init.ps1")), ("sh", ("scripts/init.sh",))),
-)
-def test_shell_wrappers_propagate_cli_usage_exit(tool: str, arguments: tuple[str, ...]) -> None:
-    executable = shutil.which(tool)
-    if executable is None:
-        pytest.skip(f"{tool} is unavailable in the current environment")
-    environment = dict(os.environ)
-    if tool == "pwsh":
-        environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment["PATH"]
-    result = subprocess.run(
-        [executable, *arguments],
-        cwd=ROOT,
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 2, result.stderr
+def test_shell_wrapper_static_entry_and_lf_contracts() -> None:
+    powershell = (ROOT / "scripts" / "init.ps1").read_bytes()
+    bash = (ROOT / "scripts" / "init.sh").read_bytes()
+
+    assert powershell.startswith(b"[CmdletBinding()]\n")
+    assert bash.startswith(b"#!/usr/bin/env bash\n")
+    assert b"\r" not in powershell
+    assert b"\r" not in bash
 
 
 @pytest.mark.parametrize(

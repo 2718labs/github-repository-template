@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -58,14 +59,26 @@ def _powershell_runner() -> Run:
     return run
 
 
-def _git_bash() -> str | None:
+def _is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _is_windows_wsl_bash(path: Path) -> bool:
+    system_root = os.environ.get("SYSTEMROOT")
+    if system_root is None:
+        return False
+    wsl_stub = Path(system_root) / "System32" / "bash.exe"
+    return os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(wsl_stub))
+
+
+def _windows_git_bash_candidates() -> tuple[Path, ...]:
     program_files = (
         os.environ.get("PROGRAMFILES"),
         os.environ.get("PROGRAMW6432"),
         os.environ.get("PROGRAMFILES(X86)"),
         os.environ.get("LOCALAPPDATA"),
     )
-    candidates = (
+    return (
         *(Path(directory) / "Git" / "bin" / "bash.exe" for directory in program_files if directory),
         *(
             Path(directory) / "Programs" / "Git" / "bin" / "bash.exe"
@@ -73,19 +86,28 @@ def _git_bash() -> str | None:
             if directory
         ),
     )
-    for candidate in candidates:
-        if candidate.is_file():
+
+
+def _bash_executable() -> str | None:
+    resolved_path = shutil.which("bash")
+    if resolved_path is not None:
+        candidate = Path(resolved_path)
+        if _is_executable_file(candidate) and not _is_windows_wsl_bash(candidate):
+            return str(candidate)
+    for candidate in _windows_git_bash_candidates():
+        if _is_executable_file(candidate):
             return str(candidate)
     return None
 
 
 def _bash_runner(tmp_path: Path) -> Run:
-    executable = _git_bash()
+    executable = _bash_executable()
     if executable is None:
         pytest.skip("Git Bash is unavailable; Windows WSL bash stubs do not satisfy this contract")
     shim = tmp_path / "python3"
     shim_contents = f"#!/usr/bin/env bash\nexec '{PYTHON.as_posix()}' \"$@\"\n"
     shim.write_text(shim_contents, encoding="utf-8", newline="\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 
     def run(arguments: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
         environment = _environment()
@@ -210,3 +232,81 @@ def test_wrapper_preserves_unicode_name_usage_error(wrapper: Run, tmp_path: Path
     )
 
     assert result.returncode == 2
+
+
+def test_powershell_missing_python_returns_portable_failure(tmp_path: Path) -> None:
+    executable = shutil.which("pwsh")
+    if executable is None:
+        pytest.skip("pwsh is unavailable in the current environment")
+    caller_cwd = tmp_path / "caller cwd"
+    caller_cwd.mkdir()
+    environment = _environment()
+    environment["PATH"] = str(caller_cwd)
+
+    result = subprocess.run(
+        [executable, "-NoProfile", "-File", str(POWERSHELL_WRAPPER)],
+        cwd=caller_cwd,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=False,
+        shell=False,
+    )
+
+    diagnostic = result.stderr.decode("utf-8", errors="replace")
+    assert result.returncode == 127
+    assert result.stdout == b""
+    assert "python" in diagnostic.casefold()
+    assert len(diagnostic) <= 256
+    assert str(ROOT) not in diagnostic
+
+
+def test_bash_missing_python3_returns_127(tmp_path: Path) -> None:
+    executable = _bash_executable()
+    if executable is None:
+        pytest.skip("an executable Bash capability is unavailable in the current environment")
+    caller_cwd = tmp_path / "caller cwd"
+    caller_cwd.mkdir()
+    no_python_path = tmp_path / "no python path"
+    no_python_path.mkdir()
+    environment = _environment()
+    environment["PATH"] = str(no_python_path)
+
+    result = subprocess.run(
+        [executable, str(BASH_WRAPPER)],
+        cwd=caller_cwd,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=False,
+        shell=False,
+    )
+
+    assert result.returncode == 127
+    assert result.stdout == b""
+    assert b"python3" in result.stderr.lower()
+
+
+def test_bash_resolver_accepts_executable_bash_from_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    executable = tmp_path / "bash"
+    executable.write_text("#!/usr/bin/env bash\n", encoding="utf-8", newline="\n")
+    executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+
+    def fake_which(name: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
+        del mode, path
+        return str(executable) if name == "bash" else None
+
+    monkeypatch.setattr(shutil, "which", fake_which)
+    monkeypatch.setattr("test_wrappers._windows_git_bash_candidates", lambda: ())
+
+    assert _bash_executable() == str(executable)
+
+
+def test_bash_runner_creates_an_executable_python3_shim(tmp_path: Path) -> None:
+    _bash_runner(tmp_path)
+
+    if os.name == "nt":
+        pytest.skip("Windows does not expose POSIX execute bits through pathlib.stat")
+    assert (tmp_path / "python3").stat().st_mode & stat.S_IXUSR
