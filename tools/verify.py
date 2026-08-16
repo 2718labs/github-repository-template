@@ -1,9 +1,6 @@
 """Safe placeholder for repository-template verification."""
 
-
-def main() -> None:
-    """Return without performing verification until its contract is defined."""
-
+from template_tools import main  # pyright: ignore[reportMissingTypeStubs]
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

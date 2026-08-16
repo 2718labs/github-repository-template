@@ -1,3 +1,6 @@
+import ast
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,3 +15,34 @@ def test_generator_public_entry_points_exist() -> None:
     )
     missing = [path.relative_to(ROOT).as_posix() for path in expected if not path.is_file()]
     assert missing == []
+
+
+def test_python_entry_points_are_import_only_and_exit_safely() -> None:
+    for relative_path in ("tools/init.py", "tools/verify.py"):
+        path = ROOT / relative_path
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assert not any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            for node in ast.walk(tree)
+        )
+        assert any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in tree.body)
+        assert any(
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "__name__"
+            and any(
+                isinstance(comparator, ast.Constant) and comparator.value == "__main__"
+                for comparator in node.test.comparators
+            )
+            and any(isinstance(child, ast.Call) for child in ast.walk(node))
+            for node in tree.body
+        )
+        result = subprocess.run(
+            [sys.executable, str(path)],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
