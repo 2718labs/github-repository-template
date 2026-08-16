@@ -6,10 +6,11 @@ import hashlib
 import os
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 import pytest
+import template_tools.render as render_module
 from template_tools.errors import RenderError
 from template_tools.models import (
     GenerationRequest,
@@ -209,6 +210,70 @@ def test_fun_overrides_automation_even_when_request_order_is_reversed(tmp_path: 
     assert plan.files[0].source_layer == "fun"
 
 
+def test_layer_order_uses_continuous_overrides_for_profiles_and_selected_packs(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "blueprint/core/shared.txt", "core")
+    _write(tmp_path / "blueprint/profiles/base/shared.txt", "base")
+    _write(tmp_path / "blueprint/profiles/python/shared.txt", "python")
+    _write(tmp_path / "blueprint/packs/automation-max/shared.txt", "automation")
+    _write(tmp_path / "blueprint/packs/fun/shared.txt", "fun")
+    manifest = _manifest(
+        tmp_path,
+        profiles={
+            "base": (("blueprint/profiles/base",), ()),
+            "python": (("blueprint/profiles/python",), ("base",)),
+        },
+        allowed_overrides={
+            "base": ("shared.txt",),
+            "python": ("shared.txt",),
+            "automation-max": ("shared.txt",),
+            "fun": ("shared.txt",),
+        },
+    )
+
+    no_packs = plan_render(manifest, _request(), tmp_path)
+    automation = plan_render(manifest, _request(packs=("automation-max",)), tmp_path)
+    fun = plan_render(manifest, _request(packs=("fun",)), tmp_path)
+    both = plan_render(manifest, _request(packs=("fun", "automation-max")), tmp_path)
+
+    assert (no_packs.files[0].source_layer, _contents(no_packs)["shared.txt"]) == (
+        "python",
+        b"python",
+    )
+    assert (automation.files[0].source_layer, _contents(automation)["shared.txt"]) == (
+        "automation-max",
+        b"automation",
+    )
+    assert (fun.files[0].source_layer, _contents(fun)["shared.txt"]) == ("fun", b"fun")
+    assert (both.files[0].source_layer, _contents(both)["shared.txt"]) == ("fun", b"fun")
+
+
+def test_diamond_inheritance_uses_declared_parent_order_without_repeating_root(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "blueprint/core/core.txt", "core")
+    for name in ("root", "left", "right"):
+        _write(tmp_path / "blueprint/profiles" / name / "shared.txt", name)
+    (tmp_path / "blueprint/profiles/top").mkdir(parents=True)
+    manifest = _manifest(
+        tmp_path,
+        profiles={
+            "root": (("blueprint/profiles/root",), ()),
+            "left": (("blueprint/profiles/left",), ("root",)),
+            "right": (("blueprint/profiles/right",), ("root",)),
+            "top": (("blueprint/profiles/top",), ("left", "right")),
+        },
+        allowed_overrides={"left": ("shared.txt",), "right": ("shared.txt",)},
+    )
+
+    plan = plan_render(manifest, _request(profile="top"), tmp_path)
+
+    assert _contents(plan)["shared.txt"] == b"right"
+    shared = next(item for item in plan.files if item.output_path.name == "shared.txt")
+    assert shared.source_layer == "right"
+
+
 def test_rejects_two_source_paths_rendering_to_the_same_output_in_one_layer(
     tmp_path: Path,
 ) -> None:
@@ -231,6 +296,105 @@ def test_declared_removal_is_applied_before_removing_layer(tmp_path: Path) -> No
     plan = plan_render(manifest, _request(), tmp_path)
 
     assert _contents(plan) == {"kept.txt": b"new"}
+
+
+def test_tokenized_override_and_removal_paths_match_rendered_blueprint_paths(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "blueprint/core/src/sample_pkg/shared.txt", "core")
+    _write(tmp_path / "blueprint/core/src/sample_pkg/obsolete.txt", "old")
+    _write(
+        tmp_path / "blueprint/profiles/python/src/__2718LAB_PACKAGE_IMPORT__/shared.txt",
+        "profile",
+    )
+    manifest = _manifest(
+        tmp_path,
+        allowed_overrides={
+            "python": ("src/__2718LAB_PACKAGE_IMPORT__/shared.txt",),
+        },
+        removals={"python": ("src/__2718LAB_PACKAGE_IMPORT__/obsolete.txt",)},
+    )
+
+    plan = plan_render(manifest, _request(), tmp_path)
+
+    assert _contents(plan) == {"src/sample_pkg/shared.txt": b"profile"}
+
+
+def test_policy_paths_reject_unknown_tokens_and_duplicates_after_render(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/src/sample_pkg/shared.txt", "core")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    unknown = _manifest(
+        tmp_path,
+        allowed_overrides={"python": ("src/__2718LAB_UNKNOWN__/shared.txt",)},
+    )
+    duplicate = _manifest(
+        tmp_path,
+        allowed_overrides={
+            "python": (
+                "src/sample_pkg/shared.txt",
+                "src/__2718LAB_PACKAGE_IMPORT__/shared.txt",
+            ),
+        },
+    )
+    casefold_duplicate = _manifest(
+        tmp_path,
+        allowed_overrides={
+            "python": (
+                "src/SAMPLE_PKG/shared.txt",
+                "src/__2718LAB_PACKAGE_IMPORT__/shared.txt",
+            ),
+        },
+    )
+
+    with pytest.raises(RenderError, match="unresolved token"):
+        plan_render(unknown, _request(), tmp_path)
+    with pytest.raises(RenderError, match="duplicate paths"):
+        plan_render(duplicate, _request(), tmp_path)
+    with pytest.raises(RenderError, match="duplicate paths"):
+        plan_render(casefold_duplicate, _request(), tmp_path)
+
+
+def test_removal_applies_once_before_first_physical_directory_of_logical_layer(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "blueprint/core/obsolete.txt", "old")
+    _write(tmp_path / "blueprint/profiles/python-one/one.txt", "one")
+    _write(tmp_path / "blueprint/profiles/python-two/two.txt", "two")
+    manifest = _manifest(
+        tmp_path,
+        profiles={
+            "python": (
+                ("blueprint/profiles/python-one", "blueprint/profiles/python-two"),
+                (),
+            )
+        },
+        removals={"python": ("obsolete.txt",)},
+    )
+
+    plan = plan_render(manifest, _request(), tmp_path)
+
+    assert _contents(plan) == {"one.txt": b"one", "two.txt": b"two"}
+
+
+def test_multiple_physical_directories_cannot_override_within_one_logical_layer(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "blueprint/core").mkdir(parents=True)
+    _write(tmp_path / "blueprint/profiles/python-one/shared.txt", "one")
+    _write(tmp_path / "blueprint/profiles/python-two/shared.txt", "two")
+    manifest = _manifest(
+        tmp_path,
+        profiles={
+            "python": (
+                ("blueprint/profiles/python-one", "blueprint/profiles/python-two"),
+                (),
+            )
+        },
+        allowed_overrides={"python": ("shared.txt",)},
+    )
+
+    with pytest.raises(RenderError, match="duplicate output"):
+        plan_render(manifest, _request(), tmp_path)
 
 
 def test_rejects_stale_removal_and_unknown_policy_layer(tmp_path: Path) -> None:
@@ -328,6 +492,26 @@ def test_renders_all_tokens_in_paths_and_utf8_text_and_normalizes_lf(tmp_path: P
     assert b"\r" not in content.encode()
 
 
+def test_rejects_manifest_token_syntax_drift(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    manifest = _manifest(tmp_path)
+
+    with pytest.raises(RenderError, match="token syntax"):
+        plan_render(replace(manifest, token_prefix="${2718LAB_"), _request(), tmp_path)
+    with pytest.raises(RenderError, match="token syntax"):
+        plan_render(replace(manifest, token_suffix="}"), _request(), tmp_path)
+
+
+def test_token_shaped_replacement_value_is_rejected_without_cascade(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/README.md", "name=__2718LAB_DISPLAY_NAME__\n")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    request = replace(_request(), display_name="__2718LAB_DESCRIPTION__")
+
+    with pytest.raises(RenderError, match="unresolved token"):
+        plan_render(_manifest(tmp_path), request, tmp_path)
+
+
 def test_binary_content_is_copied_byte_for_byte(tmp_path: Path) -> None:
     binary = b"\x89PNG\r\n\x1a\n\x00__ordinary_bytes__\xff"
     _write(tmp_path / "blueprint/core/logo.bin", binary)
@@ -339,6 +523,72 @@ def test_binary_content_is_copied_byte_for_byte(tmp_path: Path) -> None:
     assert item.binary is True
     assert item.rendered_bytes == binary
     assert item.sha256 == hashlib.sha256(binary).hexdigest()
+
+
+def test_binary_suffix_contract_preserves_ascii_carriage_returns_without_nul(
+    tmp_path: Path,
+) -> None:
+    payload = b"ASCII\rBINARY\r\nDATA"
+    _write(tmp_path / "blueprint/core/payload.bin", payload)
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+    item = plan.files[0]
+
+    assert item.binary is True
+    assert item.rendered_bytes == payload
+
+
+def test_source_identity_change_during_opened_read_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    real_fstat = os.fstat
+    calls = 0
+
+    def changing_fstat(file_descriptor: int) -> os.stat_result:
+        nonlocal calls
+        result = real_fstat(file_descriptor)
+        calls += 1
+        if calls == 2:
+            values = list(result)
+            values[1] = result.st_ino + 1
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(os, "fstat", changing_fstat)
+
+    with pytest.raises(RenderError, match="source identity changed") as error:
+        plan_render(_manifest(tmp_path), _request(), tmp_path)
+
+    assert str(tmp_path) not in str(error.value)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink race requires POSIX semantics")
+def test_source_replaced_by_symlink_after_scan_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "blueprint/core/a.txt"
+    external = tmp_path / "external.txt"
+    _write(source, "inside")
+    _write(external, "outside")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    real_iter = render_module.iter_regular_files
+
+    def scan_then_replace(layer: Path) -> list[Path]:
+        files = real_iter(layer)
+        if source in files:
+            source.unlink()
+            source.symlink_to(external)
+        return files
+
+    monkeypatch.setattr(render_module, "iter_regular_files", scan_then_replace)
+
+    with pytest.raises(RenderError, match="source") as error:
+        plan_render(_manifest(tmp_path), _request(), tmp_path)
+
+    assert str(tmp_path) not in str(error.value)
 
 
 def test_rejects_unresolved_token_in_content_or_path(tmp_path: Path) -> None:
@@ -441,6 +691,46 @@ def test_attached_state_payload_does_not_change_ordinary_files_or_tree_digest(
     assert first.state != second.state
 
 
+def test_materialize_requires_state_payload_and_leaves_no_staging(tmp_path: Path) -> None:
+    root = tmp_path / "template"
+    _write(root / "blueprint/core/a.txt", "a")
+    (root / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(root), _request(), root)
+    target = tmp_path / "generated"
+
+    with pytest.raises(RenderError, match="state payload required"):
+        materialize(plan, target)
+
+    assert not target.exists()
+    assert list(tmp_path.glob(".generated.2718lab-*")) == []
+
+
+@pytest.mark.parametrize(
+    "ordinary_path",
+    (
+        ".2718lab/template-state.json",
+        ".2718lab",
+        ".2718lab/template-state.json/child",
+    ),
+)
+@pytest.mark.parametrize("with_state", (False, True))
+def test_materialize_always_rejects_forged_ordinary_state_path_relations(
+    tmp_path: Path, ordinary_path: str, *, with_state: bool
+) -> None:
+    root = tmp_path / "template"
+    _write(root / "blueprint/core/a.txt", "a")
+    (root / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(root), _request(), root)
+    forged = replace(plan.files[0], output_path=PurePosixPath(ordinary_path))
+    forged_plan = replace(plan, files=(forged,), state=_state() if with_state else None)
+    target = tmp_path / "generated"
+
+    with pytest.raises(RenderError, match="reserved state path"):
+        materialize(forged_plan, target)
+
+    assert not target.exists()
+
+
 def test_materialize_writes_attached_state_last_and_publishes_existing_empty_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -533,6 +823,7 @@ def test_materialize_cleans_staging_and_leaves_target_absent_on_hash_failure(
         ),
         tree_sha256=plan.tree_sha256,
         repository_root=plan.repository_root,
+        state=_state(),
     )
     target = tmp_path / "generated"
 
@@ -549,7 +840,7 @@ def test_materialize_rehashes_written_bytes_and_cleans_corrupt_staging(
     root = tmp_path / "template"
     _write(root / "blueprint/core/a.txt", "a")
     (root / "blueprint/profiles/python").mkdir(parents=True)
-    plan = plan_render(_manifest(root), _request(), root)
+    plan = replace(plan_render(_manifest(root), _request(), root), state=_state())
     target = tmp_path / "generated"
     original_write_bytes = Path.write_bytes
 
@@ -570,7 +861,7 @@ def test_materialize_preserves_executable_bits_on_posix(tmp_path: Path) -> None:
     root = tmp_path / "template"
     _write(root / "blueprint/core/run.sh", "#!/bin/sh\n", mode=0o755)
     (root / "blueprint/profiles/python").mkdir(parents=True)
-    plan = plan_render(_manifest(root), _request(), root)
+    plan = replace(plan_render(_manifest(root), _request(), root), state=_state())
     target = tmp_path / "generated"
 
     materialize(plan, target)

@@ -59,6 +59,49 @@ class RenderPlan:
 
 _PACK_PRIORITY = {"automation-max": 0, "fun": 1}
 _STATE_PATH = PurePosixPath(".2718lab/template-state.json")
+_BINARY_SUFFIXES = frozenset(
+    {
+        ".7z",
+        ".avi",
+        ".bin",
+        ".bmp",
+        ".bz2",
+        ".db",
+        ".dll",
+        ".dylib",
+        ".exe",
+        ".flac",
+        ".gif",
+        ".gz",
+        ".ico",
+        ".jpeg",
+        ".jpg",
+        ".m4a",
+        ".mkv",
+        ".mov",
+        ".mp3",
+        ".mp4",
+        ".ogg",
+        ".otf",
+        ".pdf",
+        ".png",
+        ".rar",
+        ".so",
+        ".sqlite",
+        ".sqlite3",
+        ".tar",
+        ".tif",
+        ".tiff",
+        ".ttf",
+        ".wav",
+        ".webm",
+        ".webp",
+        ".woff",
+        ".woff2",
+        ".xz",
+        ".zip",
+    }
+)
 
 
 def _invalid(message: str) -> RenderError:
@@ -80,6 +123,11 @@ def _validate_layer_namespaces(manifest: TemplateManifest) -> None:
                     f"ambiguous layer id across {previous} and {category}: {name}"
                 )
             seen[canonical] = category
+
+
+def _validate_token_syntax(manifest: TemplateManifest) -> None:
+    if manifest.token_prefix != "__2718LAB_" or manifest.token_suffix != "__":
+        raise _invalid("manifest token syntax does not match the supported renderer syntax")
 
 
 def _profile_order(profiles: Mapping[str, ProfileSpec], selected: str) -> tuple[str, ...]:
@@ -114,7 +162,10 @@ def _profile_order(profiles: Mapping[str, ProfileSpec], selected: str) -> tuple[
 
 
 def _policy(
-    raw: Mapping[str, object], valid_layers: frozenset[str], label: str
+    raw: Mapping[str, object],
+    valid_layers: frozenset[str],
+    tokens: Mapping[bytes, bytes],
+    label: str,
 ) -> dict[str, frozenset[str]]:
     parsed: dict[str, frozenset[str]] = {}
     for layer, raw_paths in raw.items():
@@ -128,7 +179,7 @@ def _policy(
             if not isinstance(raw_path, str):
                 raise _invalid(f"{label}.{layer} contains a non-string path")
             try:
-                normalized = normalize_output_path(raw_path).as_posix()
+                normalized = _render_path(raw_path, tokens).as_posix()
             except PathSafetyError as error:
                 raise _invalid(f"{label}.{layer} contains an unsafe path") from error
             casefold = normalized.casefold()
@@ -155,9 +206,13 @@ def _tokens(request: GenerationRequest) -> Mapping[bytes, bytes]:
 
 
 def _replace_tokens(value: bytes, tokens: Mapping[bytes, bytes], label: str) -> bytes:
-    rendered = value
-    for token, replacement in tokens.items():
-        rendered = rendered.replace(token, replacement)
+    def replacement(match: re.Match[bytes]) -> bytes:
+        token = match.group(0)
+        if token not in tokens:
+            raise _invalid(f"unresolved token in {label}")
+        return tokens[token]
+
+    rendered = TOKEN_PATTERN.sub(replacement, value)
     if TOKEN_PATTERN.search(rendered) is not None:
         raise _invalid(f"unresolved token in {label}")
     return rendered
@@ -172,12 +227,49 @@ def _render_path(relative: str, tokens: Mapping[bytes, bytes]) -> PurePosixPath:
         raise _invalid("rendered output path is invalid") from error
 
 
-def _render_content(source: Path, tokens: Mapping[bytes, bytes]) -> tuple[bool, bytes]:
+def _is_link_or_reparse(metadata: os.stat_result) -> bool:
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    file_attributes = getattr(metadata, "st_file_attributes", 0) or 0
+    return stat.S_ISLNK(metadata.st_mode) or bool(file_attributes & reparse_flag)
+
+
+def _source_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_mode,
+    )
+
+
+def _read_source(source: Path) -> tuple[bytes, int]:
     try:
-        raw = source.read_bytes()
+        before = source.lstat()
+        if _is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
+            raise _invalid("source is not a regular non-link file")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(source, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if _is_link_or_reparse(opened) or not stat.S_ISREG(opened.st_mode):
+                raise _invalid("opened source is not a regular non-link file")
+            if _source_identity(before) != _source_identity(opened):
+                raise _invalid("source identity changed before open")
+            raw = stream.read()
+            after = os.fstat(stream.fileno())
+            if _is_link_or_reparse(after) or not stat.S_ISREG(after.st_mode):
+                raise _invalid("source changed type during read")
+            if _source_identity(opened) != _source_identity(after):
+                raise _invalid("source identity changed during read")
     except OSError as error:
         raise _invalid("source file cannot be read") from error
-    binary = b"\x00" in raw
+    return raw, stat.S_IMODE(opened.st_mode)
+
+
+def _render_content(
+    raw: bytes, output_path: PurePosixPath, tokens: Mapping[bytes, bytes]
+) -> tuple[bool, bytes]:
+    binary = output_path.suffix.casefold() in _BINARY_SUFFIXES or b"\x00" in raw
     if not binary:
         try:
             raw.decode("utf-8")
@@ -239,21 +331,27 @@ def plan_render(
         raise _invalid("repository root cannot be resolved") from error
     if root != manifest.repository_root.resolve(strict=False):
         raise _invalid("repository root does not match manifest")
+    _validate_token_syntax(manifest)
     _validate_layer_namespaces(manifest)
     layer_specs = _layers(manifest, request, root)
     valid_policy_layers = frozenset({"core", *manifest.profiles, *manifest.packs})
-    overrides = _policy(manifest.allowed_overrides, valid_policy_layers, "allowed_overrides")
-    removals = _policy(manifest.removals, valid_policy_layers, "removals")
     tokens = _tokens(request)
+    overrides = _policy(
+        manifest.allowed_overrides, valid_policy_layers, tokens, "allowed_overrides"
+    )
+    removals = _policy(manifest.removals, valid_policy_layers, tokens, "removals")
 
     planned: dict[str, PlannedFile] = {}
     casefold_paths: dict[str, str] = {}
+    removals_applied: set[str] = set()
     for layer_name, layer_path in layer_specs:
-        for removal in removals.get(layer_name, frozenset()):
-            if removal not in planned:
-                raise _invalid(f"stale removal in layer {layer_name}: {removal}")
-            del planned[removal]
-            del casefold_paths[removal.casefold()]
+        if layer_name not in removals_applied:
+            for removal in removals.get(layer_name, frozenset()):
+                if removal not in planned:
+                    raise _invalid(f"stale removal in layer {layer_name}: {removal}")
+                del planned[removal]
+                del casefold_paths[removal.casefold()]
+            removals_applied.add(layer_name)
 
         ensure_within(root, layer_path)
         for source in iter_regular_files(layer_path):
@@ -277,11 +375,8 @@ def plan_render(
                     raise _invalid(f"duplicate output in layer {layer_name}: {output}")
                 if output not in overrides.get(layer_name, frozenset()):
                     raise _invalid(f"undeclared collision in layer {layer_name}: {output}")
-            binary, rendered = _render_content(source, tokens)
-            try:
-                source_mode = stat.S_IMODE(source.lstat().st_mode)
-            except OSError as error:
-                raise _invalid("source mode cannot be read") from error
+            raw, source_mode = _read_source(source)
+            binary, rendered = _render_content(raw, output_path, tokens)
             mode = 0o755 if source_mode & 0o111 else 0o644
             digest = hashlib.sha256(rendered).hexdigest()
             planned[output] = PlannedFile(
@@ -302,6 +397,7 @@ def plan_render(
 def _validate_plan(plan: RenderPlan) -> None:
     previous = ""
     casefold_paths: set[str] = set()
+    state_path = _STATE_PATH.as_posix().casefold()
     for item in plan.files:
         output = normalize_output_path(item.output_path.as_posix()).as_posix()
         if previous and output <= previous:
@@ -315,24 +411,24 @@ def _validate_plan(plan: RenderPlan) -> None:
             for existing in casefold_paths
         ):
             raise _invalid("plan contains a file-directory collision")
-        casefold_paths.add(output.casefold())
+        output_casefold = output.casefold()
+        if (
+            state_path == output_casefold
+            or state_path.startswith(f"{output_casefold}/")
+            or output_casefold.startswith(f"{state_path}/")
+        ):
+            raise _invalid("ordinary files collide with reserved state path")
+        casefold_paths.add(output_casefold)
         if item.mode not in {0o644, 0o755}:
             raise _invalid("plan contains a non-canonical file mode")
         if hashlib.sha256(item.rendered_bytes).hexdigest() != item.sha256:
             raise _invalid(f"planned file hash mismatch: {output}")
     if _tree_sha256(plan.files) != plan.tree_sha256:
         raise _invalid("plan tree hash mismatch")
-    if plan.state is not None:
-        state_path = _STATE_PATH.as_posix().casefold()
-        if any(
-            state_path == output
-            or state_path.startswith(f"{output}/")
-            or output.startswith(f"{state_path}/")
-            for output in casefold_paths
-        ):
-            raise _invalid("ordinary files collide with reserved state path")
-        if hashlib.sha256(plan.state.rendered_bytes).hexdigest() != plan.state.sha256:
-            raise _invalid("state payload hash mismatch")
+    if plan.state is None:
+        raise _invalid("state payload required for materialization")
+    if hashlib.sha256(plan.state.rendered_bytes).hexdigest() != plan.state.sha256:
+        raise _invalid("state payload hash mismatch")
 
 
 def _remove_staging(staging: Path, parent: Path, prefix: str) -> None:
