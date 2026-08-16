@@ -253,6 +253,45 @@ def _external_dry_run_target(tmp_path: Path) -> Path:
     return target
 
 
+def _assert_repository_external(target: Path) -> None:
+    common_git = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--git-common-dir"],
+        cwd=ROOT,
+        env=_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    assert common_git.returncode == 0, common_git.stderr
+    common_git_path = Path(common_git.stdout.strip())
+    if not common_git_path.is_absolute():
+        common_git_path = ROOT / common_git_path
+
+    worktrees = subprocess.run(
+        ["git", "-C", str(ROOT), "worktree", "list", "--porcelain"],
+        cwd=ROOT,
+        env=_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    assert worktrees.returncode == 0, worktrees.stderr
+
+    target_path = target.resolve()
+    unsafe_roots = (
+        ROOT.resolve(),
+        common_git_path.resolve(),
+        *(Path(line.removeprefix("worktree ")).resolve()
+          for line in worktrees.stdout.splitlines()
+          if line.startswith("worktree ")),
+    )
+    for unsafe_root in unsafe_roots:
+        assert target_path != unsafe_root
+        assert unsafe_root not in target_path.parents
+
+
 def _powershell_case_arguments(case: str, tmp_path: Path) -> list[str]:
     if case == "success":
         return _arguments(_external_dry_run_target(tmp_path), "--dry-run", "--json")
@@ -302,13 +341,26 @@ def test_wrapper_preserves_json_usage_exit_two(wrapper: Run, tmp_path: Path) -> 
 def test_wrapper_preserves_nonempty_target_exit_eleven(wrapper: Run, tmp_path: Path) -> None:
     caller_cwd = tmp_path / "caller cwd with spaces"
     caller_cwd.mkdir()
-    target = ROOT.parent.parent / "coordination"
+    target = tmp_path / "nonempty target"
+    target.mkdir()
+    sentinel = target / "existing.bin"
+    sentinel_bytes = b"existing\x00sentinel\n"
+    sentinel.write_bytes(sentinel_bytes)
+    before = {
+        path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()
+    }
+    _assert_repository_external(target)
+
     assert target.is_dir()
-    assert any(target.iterdir())
+    assert sentinel.read_bytes() == sentinel_bytes
 
     result = _assert_equivalent(wrapper, _arguments(target, "--json"), caller_cwd)
 
     assert result.returncode == 11
+    assert sentinel.read_bytes() == sentinel_bytes
+    assert {
+        path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()
+    } == before
 
 
 def test_wrapper_preserves_repeated_pack_arguments(wrapper: Run, tmp_path: Path) -> None:
