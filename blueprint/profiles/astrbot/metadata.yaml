@@ -1,0 +1,7 @@
+name: __2718LAB_REPOSITORY_NAME__
+display_name: __2718LAB_DISPLAY_NAME__
+desc: __2718LAB_DESCRIPTION__
+version: 0.1.0
+author: 2718lab contributors
+repo: https://github.com/__2718LAB_GITHUB_OWNER__/__2718LAB_REPOSITORY_NAME__
+astrbot_version: ">=4.0.0"

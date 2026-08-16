@@ -1,0 +1,163 @@
+{
+  "body": [
+    {
+      "attributes": {
+        "value": "Thanks for helping improve this AstrBot plugin. Remove secrets and personal data before submitting."
+      },
+      "type": "markdown"
+    },
+    {
+      "attributes": {
+        "description": "Version from metadata.yaml or the installed plugin page.",
+        "label": "Plugin version",
+        "placeholder": "0.1.0"
+      },
+      "id": "plugin_version",
+      "type": "input",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "Exact AstrBot version shown by your deployment.",
+        "label": "AstrBot version",
+        "placeholder": "4.x.y"
+      },
+      "id": "astrbot_version",
+      "type": "input",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "How AstrBot and the plugin were installed.",
+        "label": "Deployment method",
+        "options": [
+          "AstrBot WebUI",
+          "Git clone",
+          "Local archive",
+          "Docker volume",
+          "Other"
+        ]
+      },
+      "id": "deployment_method",
+      "type": "dropdown",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "Environment category where the failure occurs.",
+        "label": "Platform",
+        "options": [
+          "Windows",
+          "Linux",
+          "macOS",
+          "Web",
+          "AstrBot",
+          "Other / not applicable"
+        ]
+      },
+      "id": "platform",
+      "type": "dropdown",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "AstrBot platform adapter and its version when available.",
+        "label": "Adapter",
+        "placeholder": "For example: aiocqhttp"
+      },
+      "id": "adapter",
+      "type": "input",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "Operating system name, release, and architecture.",
+        "label": "Operating system",
+        "placeholder": "For example: Windows 11 24H2 x64"
+      },
+      "id": "operating_system",
+      "type": "input",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "Smallest numbered sequence that reproduces the problem.",
+        "label": "Minimal reproduction",
+        "placeholder": "1. Configure ...\n2. Send ...\n3. Observe ..."
+      },
+      "id": "minimal_reproduction",
+      "type": "textarea",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "What should have happened?",
+        "label": "Expected behavior"
+      },
+      "id": "expected_behavior",
+      "type": "textarea",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "What happened instead?",
+        "label": "Actual behavior"
+      },
+      "id": "actual_behavior",
+      "type": "textarea",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "description": "Paste the relevant logs after removing tokens, IDs, private paths, and personal data.",
+        "label": "Redacted logs",
+        "render": "shell"
+      },
+      "id": "redacted_logs",
+      "type": "textarea",
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "attributes": {
+        "label": "Submission checklist",
+        "options": [
+          {
+            "label": "I searched existing issues for this problem.",
+            "required": true
+          },
+          {
+            "label": "I removed credentials, private data, and sensitive logs.",
+            "required": true
+          }
+        ]
+      },
+      "type": "checkboxes"
+    }
+  ],
+  "description": "Report a reproducible problem with this AstrBot plugin.",
+  "labels": [
+    "type:bug"
+  ],
+  "name": "Bug report",
+  "title": "[Bug]: "
+}

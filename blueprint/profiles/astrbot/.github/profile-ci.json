@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    "main.py",
+    "metadata.yaml",
+    "_conf_schema.json",
+    "requirements.txt"
+  ],
+  "commands": [
+    [
+      "python",
+      "-m",
+      "ruff",
+      "check",
+      "."
+    ],
+    [
+      "python",
+      "-m",
+      "pyright"
+    ],
+    [
+      "python",
+      "-m",
+      "pytest",
+      "-q"
+    ],
+    [
+      "python",
+      "-m",
+      "compileall",
+      "-q",
+      "main.py"
+    ]
+  ],
+  "schema_version": 1
+}

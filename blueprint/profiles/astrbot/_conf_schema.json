@@ -1,0 +1,7 @@
+{
+  "enabled": {
+    "default": true,
+    "description": "Enable the plugin command.",
+    "type": "bool"
+  }
+}
