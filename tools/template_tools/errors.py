@@ -22,3 +22,13 @@ class RenderError(TemplateError):
 
 class StateError(TemplateError):
     code = "STATE_INVALID"
+
+
+class VerificationError(StateError):
+    """A generated-repository failure with a stable machine-readable rule ID."""
+
+    code = "VERIFICATION_FAILED"
+
+    def __init__(self, rule_id: str, message: str) -> None:
+        self.rule_id = rule_id
+        super().__init__(f"{rule_id}: {message}")

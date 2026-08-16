@@ -62,6 +62,7 @@ class RenderPlan:
 
 _PACK_PRIORITY = {"automation-max": 0, "fun": 1}
 _STATE_PATH = PurePosixPath(".2718lab/template-state.json")
+_SOURCE_ONLY_SENTINELS = frozenset({".2718lab-pack", ".2718lab-profile"})
 _BINARY_SUFFIXES = frozenset(
     {
         ".7z",
@@ -332,6 +333,8 @@ def plan_render(
 
         ensure_within(root, layer_path)
         for source in iter_regular_files(layer_path):
+            if source.name in _SOURCE_ONLY_SENTINELS:
+                continue
             relative = source.relative_to(layer_path.resolve(strict=False)).as_posix()
             output_path = _render_path(relative, tokens)
             output = output_path.as_posix()

@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import cast
 
-from template_tools.errors import PathSafetyError, RenderError, StateError
+from template_tools.errors import PathSafetyError, RenderError, StateError, VerificationError
 from template_tools.licenses import SUPPORTED_LICENSE_IDS, select_license
 from template_tools.models import GenerationRequest, TemplateManifest
 from template_tools.paths import ensure_within, normalize_output_path
@@ -36,7 +36,8 @@ _TOP_LEVEL_KEYS = frozenset(
     }
 )
 _FILE_KEYS = frozenset({"path", "mode", "sha256"})
-_STATE_PATH = PurePosixPath(".2718lab/template-state.json")
+STATE_PATH = PurePosixPath(".2718lab/template-state.json")
+_STATE_PATH = STATE_PATH
 _BASELINE_INPUT_KEYS = frozenset(
     {
         "repository_name",
@@ -525,7 +526,7 @@ def parse_state(data: bytes) -> GenerationState:
             raise _invalid("files contains a file-directory collision")
     tree_sha256 = _hex(payload["tree_sha256"], 64, "tree_sha256")
     if _tree_sha256(files) != tree_sha256:
-        raise _invalid("state tree digest does not match files")
+        raise VerificationError("TREE_DIGEST", "state tree digest does not match files")
     state = GenerationState(
         schema_version=schema_version,
         template_source_commit=_hex(
@@ -548,7 +549,7 @@ def parse_state(data: bytes) -> GenerationState:
 
 
 @dataclass(frozen=True)
-class _ObservedFile:
+class ObservedFile:
     path: PurePosixPath
     payload: bytes
     identity: tuple[int, int, int, int, int]
@@ -556,21 +557,21 @@ class _ObservedFile:
 
 
 @dataclass(frozen=True)
-class _ObservedDirectory:
+class ObservedDirectory:
     path: str
     identity: tuple[int, int, int]
     entries: tuple[str, ...]
 
 
 @dataclass(frozen=True)
-class _GeneratedSnapshot:
-    directories: tuple[_ObservedDirectory, ...]
-    files: tuple[_ObservedFile, ...]
+class GeneratedSnapshot:
+    directories: tuple[ObservedDirectory, ...]
+    files: tuple[ObservedFile, ...]
 
 
-def _snapshot_generated_tree(safe_target: Path) -> _GeneratedSnapshot:
-    directories: dict[str, _ObservedDirectory] = {}
-    files: dict[str, _ObservedFile] = {}
+def _snapshot_generated_tree(safe_target: Path) -> GeneratedSnapshot:
+    directories: dict[str, ObservedDirectory] = {}
+    files: dict[str, ObservedFile] = {}
     seen_casefold: set[str] = set()
     pending: list[tuple[Path, tuple[int, int, int] | None]] = [(safe_target, None)]
     try:
@@ -590,7 +591,7 @@ def _snapshot_generated_tree(safe_target: Path) -> _GeneratedSnapshot:
             relative_directory = directory.relative_to(safe_target).as_posix()
             if relative_directory == ".":
                 relative_directory = ""
-            directories[relative_directory] = _ObservedDirectory(
+            directories[relative_directory] = ObservedDirectory(
                 path=relative_directory,
                 identity=identity,
                 entries=child_names,
@@ -614,7 +615,7 @@ def _snapshot_generated_tree(safe_target: Path) -> _GeneratedSnapshot:
                 if not stat.S_ISREG(metadata.st_mode):
                     raise _invalid("generated target contains a non-regular file")
                 payload, opened = _read_regular(candidate, "generated file")
-                files[key] = _ObservedFile(
+                files[key] = ObservedFile(
                     path=normalized,
                     payload=payload,
                     identity=_identity(opened),
@@ -628,22 +629,22 @@ def _snapshot_generated_tree(safe_target: Path) -> _GeneratedSnapshot:
         raise
     except (OSError, PathSafetyError, ValueError):
         raise _invalid("generated target cannot be safely verified") from None
-    return _GeneratedSnapshot(
+    return GeneratedSnapshot(
         directories=tuple(directories[path] for path in sorted(directories)),
         files=tuple(files[path] for path in sorted(files)),
     )
 
 
-def _expected_directories(state: GenerationState) -> set[str]:
+def expected_directories(state: GenerationState) -> frozenset[str]:
     expected = {".2718lab"}
     for item in state.files:
         parts = item.path.parts[:-1]
         for length in range(1, len(parts) + 1):
             expected.add(PurePosixPath(*parts[:length]).as_posix())
-    return expected
+    return frozenset(expected)
 
 
-def _validate_generated_snapshot(snapshot: _GeneratedSnapshot) -> GenerationState:
+def _validate_generated_snapshot(snapshot: GeneratedSnapshot) -> GenerationState:
     observed = {item.path.as_posix(): item for item in snapshot.files}
     state_entry = observed.pop(_STATE_PATH.as_posix(), None)
     if state_entry is None:
@@ -667,14 +668,15 @@ def _validate_generated_snapshot(snapshot: _GeneratedSnapshot) -> GenerationStat
             raise _invalid("generated file mode does not match state")
         raise _invalid("generated file digest does not match state")
     actual_directories = {item.path for item in snapshot.directories if item.path}
-    if actual_directories != _expected_directories(state):
+    if actual_directories != set(expected_directories(state)):
         raise _invalid("generated directory set does not match recorded files")
     if _tree_sha256(actual_files) != state.tree_sha256:
         raise _invalid("generated tree digest does not match state")
     return state
 
 
-def verify_generated_state(target: Path) -> GenerationState:
+def snapshot_generated_tree(target: Path) -> GeneratedSnapshot:
+    """Safely capture one generated tree without interpreting ignore policy."""
     try:
         safe_target = ensure_within(target, target)
         target_metadata = safe_target.lstat()
@@ -685,9 +687,19 @@ def verify_generated_state(target: Path) -> GenerationState:
     except OSError:
         raise _invalid("generated target cannot be inspected") from None
 
-    first = _snapshot_generated_tree(safe_target)
+    return _snapshot_generated_tree(safe_target)
+
+
+def state_tree_sha256(files: tuple[StateFile, ...]) -> str:
+    """Return the one canonical digest used by generation-state records."""
+    return _tree_sha256(files)
+
+
+def verify_generated_state(target: Path) -> GenerationState:
+    first = snapshot_generated_tree(target)
     state = _validate_generated_snapshot(first)
-    second = _snapshot_generated_tree(safe_target)
+    second = snapshot_generated_tree(target)
+
     if first != second:
         raise _invalid("generated tree changed during verification")
     second_state = _validate_generated_snapshot(second)

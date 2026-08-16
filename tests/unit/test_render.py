@@ -145,6 +145,31 @@ def test_checked_in_render_fixtures_cover_core_profile_and_pack_tokens(tmp_path:
     assert b"__2718LAB_" not in b"".join(_contents(plan).values())
 
 
+def test_source_only_profile_and_pack_sentinels_are_never_rendered(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/README.md", "core\n")
+    _write(tmp_path / "blueprint/profiles/python/.2718lab-profile", "profile metadata\n")
+    _write(tmp_path / "blueprint/packs/automation-max/.2718lab-pack", "automation\n")
+    _write(tmp_path / "blueprint/packs/fun/.2718lab-pack", "fun\n")
+
+    plan = plan_render(
+        _manifest(tmp_path),
+        _request(packs=("fun", "automation-max")),
+        tmp_path,
+    )
+
+    assert _contents(plan) == {"README.md": b"core\n"}
+
+
+def test_source_only_sentinel_basename_is_skipped_in_nested_directories(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/nested/.2718lab-profile", "metadata\n")
+    _write(tmp_path / "blueprint/core/nested/.2718lab-pack", "metadata\n")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+
+    assert plan.files == ()
+
+
 def test_composes_core_inherited_profile_selected_profile_and_packs_in_policy_order(
     tmp_path: Path,
 ) -> None:

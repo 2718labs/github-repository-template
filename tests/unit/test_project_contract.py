@@ -5,8 +5,18 @@ import sys
 from pathlib import Path
 
 import pytest
+from template_tools.manifest import load_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_checked_in_production_manifest_strictly_loads_with_declared_defaults() -> None:
+    manifest = load_manifest(ROOT / "template.yaml")
+
+    assert tuple(manifest.profiles) == ("python", "astrbot", "node", "web")
+    assert tuple(manifest.packs) == ("automation-max", "fun")
+    assert manifest.default_packs == ("automation-max", "fun")
+    assert manifest.default_license == "AGPL-3.0-only"
 
 
 def test_generator_public_entry_points_exist() -> None:
@@ -45,51 +55,62 @@ def test_shell_wrappers_exit_safely(tool: str, arguments: tuple[str, ...]) -> No
     assert result.returncode == 0, result.stderr
 
 
-def test_python_entry_points_are_import_only_and_exit_safely() -> None:
-    for relative_path in ("tools/init.py", "tools/verify.py"):
-        path = ROOT / relative_path
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        assert len(tree.body) == 2
-        import_statement = tree.body[0]
-        assert isinstance(import_statement, ast.ImportFrom)
-        assert import_statement.level == 0
-        assert import_statement.module == "template_tools"
-        assert len(import_statement.names) == 1
-        assert import_statement.names[0].name == "main"
-        assert import_statement.names[0].asname is None
-        guard = tree.body[1]
-        assert isinstance(guard, ast.If)
-        assert isinstance(guard.test, ast.Compare)
-        assert isinstance(guard.test.left, ast.Name)
-        assert guard.test.left.id == "__name__"
-        assert len(guard.test.ops) == 1
-        assert isinstance(guard.test.ops[0], ast.Eq)
-        assert len(guard.test.comparators) == 1
-        assert isinstance(guard.test.comparators[0], ast.Constant)
-        assert guard.test.comparators[0].value == "__main__"
-        assert guard.orelse == []
-        assert len(guard.body) == 1
-        statement = guard.body[0]
-        assert isinstance(statement, ast.Raise)
-        assert isinstance(statement.exc, ast.Call)
-        assert isinstance(statement.exc.func, ast.Name)
-        assert statement.exc.func.id == "SystemExit"
-        assert statement.exc.keywords == []
-        assert len(statement.exc.args) == 1
-        assert isinstance(statement.exc.args[0], ast.Call)
-        assert isinstance(statement.exc.args[0].func, ast.Name)
-        assert statement.exc.args[0].func.id == "main"
-        assert statement.exc.args[0].args == []
-        assert statement.exc.args[0].keywords == []
-        assert not any(
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            for node in ast.walk(tree)
-        )
-        result = subprocess.run(
-            [sys.executable, str(path)],
-            cwd=ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result.stderr
+@pytest.mark.parametrize(
+    ("relative_path", "module", "entry_point"),
+    (
+        ("tools/init.py", "template_tools.cli", "generator_main"),
+        ("tools/verify.py", "template_tools.verification", "verification_main"),
+    ),
+)
+def test_python_entry_points_are_exact_import_only_contracts(
+    relative_path: str, module: str, entry_point: str
+) -> None:
+    path = ROOT / relative_path
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    assert len(tree.body) == 2
+    import_statement = tree.body[0]
+    assert isinstance(import_statement, ast.ImportFrom)
+    assert import_statement.level == 0
+    assert import_statement.module == module
+    assert len(import_statement.names) == 1
+    assert import_statement.names[0].name == entry_point
+    assert import_statement.names[0].asname is None
+    guard = tree.body[1]
+    assert isinstance(guard, ast.If)
+    assert isinstance(guard.test, ast.Compare)
+    assert isinstance(guard.test.left, ast.Name)
+    assert guard.test.left.id == "__name__"
+    assert len(guard.test.ops) == 1
+    assert isinstance(guard.test.ops[0], ast.Eq)
+    assert len(guard.test.comparators) == 1
+    assert isinstance(guard.test.comparators[0], ast.Constant)
+    assert guard.test.comparators[0].value == "__main__"
+    assert guard.orelse == []
+    assert len(guard.body) == 1
+    statement = guard.body[0]
+    assert isinstance(statement, ast.Raise)
+    assert isinstance(statement.exc, ast.Call)
+    assert isinstance(statement.exc.func, ast.Name)
+    assert statement.exc.func.id == "SystemExit"
+    assert statement.exc.keywords == []
+    assert len(statement.exc.args) == 1
+    assert isinstance(statement.exc.args[0], ast.Call)
+    assert isinstance(statement.exc.args[0].func, ast.Name)
+    assert statement.exc.args[0].func.id == entry_point
+    assert statement.exc.args[0].args == []
+    assert statement.exc.args[0].keywords == []
+    assert not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        for node in ast.walk(tree)
+    )
+    result = subprocess.run(
+        [sys.executable, str(path)],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "usage:" in result.stderr.casefold()
