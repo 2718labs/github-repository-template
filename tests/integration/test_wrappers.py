@@ -60,7 +60,7 @@ def _powershell_runner() -> Run:
     return run
 
 
-def _powershell_session_runner() -> Run:
+def _powershell_session_runner(native_error_preference: bool | None = None) -> Run:
     executable = shutil.which("pwsh")
     if executable is None:
         pytest.skip("pwsh is unavailable in the current environment")
@@ -68,7 +68,13 @@ def _powershell_session_runner() -> Run:
     def run(arguments: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
         environment = _environment()
         environment["PATH"] = str(PYTHON.parent) + os.pathsep + environment.get("PATH", "")
-        return _run_powershell_session(executable, arguments, cwd, environment)
+        return _run_powershell_session(
+            executable,
+            arguments,
+            cwd,
+            environment,
+            native_error_preference=native_error_preference,
+        )
 
     return run
 
@@ -77,19 +83,72 @@ def _powershell_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _run_powershell_session(
-    executable: str, arguments: list[str], cwd: Path, environment: dict[str, str]
-) -> subprocess.CompletedProcess[bytes]:
+def _powershell_boolean(value: bool) -> str:
+    return "$true" if value else "$false"
+
+
+def _powershell_wrapper_command(
+    arguments: list[str], native_error_preference: bool | None
+) -> str:
     argument_literals = ",".join(_powershell_literal(argument) for argument in arguments)
     argument_expression = "@(" + argument_literals + ")"
-    command = (
-        f"$wrapper = {_powershell_literal(str(POWERSHELL_WRAPPER))}; "
-        f"$arguments = {argument_expression}; "
-        "& $wrapper @arguments; exit $LASTEXITCODE"
+    preference_setup = ""
+    preference_check = ""
+    if native_error_preference is not None:
+        preference = _powershell_boolean(native_error_preference)
+        preference_setup = f"$PSNativeCommandUseErrorActionPreference = {preference}; "
+        preference_check = (
+            f"if ($PSNativeCommandUseErrorActionPreference -ne {preference}) {{ "
+            "[Console]::Error.WriteLine('caller native preference changed'); exit 251 }; "
+        )
+    return (
+        preference_setup
+        + f"$wrapper = {_powershell_literal(str(POWERSHELL_WRAPPER))}; "
+        + f"$arguments = {argument_expression}; "
+        + "& $wrapper @arguments; "
+        + "$wrapperExitCode = $LASTEXITCODE; "
+        + preference_check
+        + "exit $wrapperExitCode"
     )
+
+
+def _run_powershell_session(
+    executable: str,
+    arguments: list[str],
+    cwd: Path,
+    environment: dict[str, str],
+    *,
+    native_error_preference: bool | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    command = _powershell_wrapper_command(arguments, native_error_preference)
     encoded_command = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
     return subprocess.run(
         [executable, "-NoProfile", "-EncodedCommand", encoded_command],
+        cwd=cwd,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=False,
+        shell=False,
+    )
+
+
+def _run_powershell_file_bootstrap(
+    executable: str,
+    arguments: list[str],
+    cwd: Path,
+    environment: dict[str, str],
+    bootstrap_path: Path,
+    *,
+    native_error_preference: bool,
+) -> subprocess.CompletedProcess[bytes]:
+    bootstrap_path.write_text(
+        _powershell_wrapper_command(arguments, native_error_preference),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return subprocess.run(
+        [executable, "-NoProfile", "-File", str(bootstrap_path)],
         cwd=cwd,
         env=environment,
         check=False,
@@ -188,6 +247,20 @@ def _arguments(target: Path, *extra: str, name: str = "project name") -> list[st
     ]
 
 
+def _external_dry_run_target(tmp_path: Path) -> Path:
+    target = ROOT.parent.parent / f"p1-t7-wrapper-{tmp_path.name}"
+    assert not target.exists()
+    return target
+
+
+def _powershell_case_arguments(case: str, tmp_path: Path) -> list[str]:
+    if case == "success":
+        return _arguments(_external_dry_run_target(tmp_path), "--dry-run", "--json")
+    if case == "usage":
+        return ["--json"]
+    return _arguments(ROOT, "--json")
+
+
 def _assert_equivalent(
     wrapper: Run, arguments: list[str], caller_cwd: Path
 ) -> subprocess.CompletedProcess[bytes]:
@@ -204,7 +277,7 @@ def test_wrapper_preserves_dry_run_json_and_raw_lf_from_foreign_cwd(
 ) -> None:
     caller_cwd = tmp_path / "caller cwd with spaces"
     caller_cwd.mkdir()
-    target = tmp_path / "目标 target with spaces"
+    target = _external_dry_run_target(tmp_path)
 
     result = _assert_equivalent(
         wrapper, _arguments(target, "--dry-run", "--json"), caller_cwd
@@ -229,9 +302,9 @@ def test_wrapper_preserves_json_usage_exit_two(wrapper: Run, tmp_path: Path) -> 
 def test_wrapper_preserves_nonempty_target_exit_eleven(wrapper: Run, tmp_path: Path) -> None:
     caller_cwd = tmp_path / "caller cwd with spaces"
     caller_cwd.mkdir()
-    target = tmp_path / "nonempty target"
-    target.mkdir()
-    target.joinpath("existing.txt").write_text("existing", encoding="utf-8")
+    target = ROOT.parent.parent / "coordination"
+    assert target.is_dir()
+    assert any(target.iterdir())
 
     result = _assert_equivalent(wrapper, _arguments(target, "--json"), caller_cwd)
 
@@ -241,7 +314,7 @@ def test_wrapper_preserves_nonempty_target_exit_eleven(wrapper: Run, tmp_path: P
 def test_wrapper_preserves_repeated_pack_arguments(wrapper: Run, tmp_path: Path) -> None:
     caller_cwd = tmp_path / "caller cwd with spaces"
     caller_cwd.mkdir()
-    target = tmp_path / "target with spaces"
+    target = _external_dry_run_target(tmp_path)
 
     result = _assert_equivalent(
         wrapper,
@@ -265,7 +338,7 @@ def test_wrapper_preserves_repeated_pack_arguments(wrapper: Run, tmp_path: Path)
 def test_wrapper_preserves_unicode_name_usage_error(wrapper: Run, tmp_path: Path) -> None:
     caller_cwd = tmp_path / "caller cwd with spaces"
     caller_cwd.mkdir()
-    target = tmp_path / "目标 target with spaces"
+    target = _external_dry_run_target(tmp_path)
 
     result = _assert_equivalent(
         wrapper, _arguments(target, "--dry-run", "--json", name="项目 名称"), caller_cwd
@@ -275,25 +348,65 @@ def test_wrapper_preserves_unicode_name_usage_error(wrapper: Run, tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("arguments", "expected_code"),
+    ("native_error_preference", "case", "expected_code"),
     (
-        ("success", 0),
-        ("usage", 2),
+        (False, "success", 0),
+        (False, "usage", 2),
+        (False, "path", 11),
+        (True, "success", 0),
+        (True, "usage", 2),
+        (True, "path", 11),
     ),
 )
-def test_powershell_call_operator_preserves_direct_cli_result(
-    arguments: str, expected_code: int, tmp_path: Path
+def test_powershell_call_operator_preserves_direct_cli_result_for_native_preference(
+    native_error_preference: bool, case: str, expected_code: int, tmp_path: Path
 ) -> None:
     caller_cwd = tmp_path / "caller cwd with spaces"
     caller_cwd.mkdir()
-    target = tmp_path / "目标 target with spaces"
-    command_arguments = (
-        _arguments(target, "--dry-run", "--json") if arguments == "success" else ["--json"]
+    command_arguments = _powershell_case_arguments(case, tmp_path)
+
+    result = _assert_equivalent(
+        _powershell_session_runner(native_error_preference), command_arguments, caller_cwd
     )
 
-    result = _assert_equivalent(_powershell_session_runner(), command_arguments, caller_cwd)
-
     assert result.returncode == expected_code
+
+
+@pytest.mark.parametrize(
+    ("native_error_preference", "case", "expected_code"),
+    (
+        (False, "success", 0),
+        (False, "usage", 2),
+        (False, "path", 11),
+        (True, "success", 0),
+        (True, "usage", 2),
+        (True, "path", 11),
+    ),
+)
+def test_powershell_file_bootstrap_preserves_direct_cli_result_for_native_preference(
+    native_error_preference: bool, case: str, expected_code: int, tmp_path: Path
+) -> None:
+    executable = shutil.which("pwsh")
+    if executable is None:
+        pytest.skip("pwsh is unavailable in the current environment")
+    caller_cwd = tmp_path / "caller cwd with spaces"
+    caller_cwd.mkdir()
+    environment = _environment()
+    environment["PATH"] = str(PYTHON.parent) + os.pathsep + environment.get("PATH", "")
+    command_arguments = _powershell_case_arguments(case, tmp_path)
+    direct = _direct(command_arguments, caller_cwd)
+    wrapped = _run_powershell_file_bootstrap(
+        executable,
+        command_arguments,
+        caller_cwd,
+        environment,
+        tmp_path / "native-preference-bootstrap.ps1",
+        native_error_preference=native_error_preference,
+    )
+
+    assert wrapped.returncode == direct.returncode == expected_code
+    assert wrapped.stdout == direct.stdout
+    assert wrapped.stderr == direct.stderr
 
 
 def test_powershell_missing_python_returns_portable_failure(tmp_path: Path) -> None:
@@ -323,7 +436,10 @@ def test_powershell_missing_python_returns_portable_failure(tmp_path: Path) -> N
     assert str(ROOT) not in diagnostic
 
 
-def test_powershell_call_operator_missing_python_returns_portable_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native_error_preference", (False, True))
+def test_powershell_call_operator_missing_python_returns_portable_failure(
+    native_error_preference: bool, tmp_path: Path
+) -> None:
     executable = shutil.which("pwsh")
     if executable is None:
         pytest.skip("pwsh is unavailable in the current environment")
@@ -332,7 +448,42 @@ def test_powershell_call_operator_missing_python_returns_portable_failure(tmp_pa
     environment = _environment()
     environment["PATH"] = str(caller_cwd)
 
-    result = _run_powershell_session(executable, [], caller_cwd, environment)
+    result = _run_powershell_session(
+        executable,
+        [],
+        caller_cwd,
+        environment,
+        native_error_preference=native_error_preference,
+    )
+
+    diagnostic = result.stderr.decode("utf-8", errors="replace")
+    assert result.returncode == 127
+    assert result.stdout == b""
+    assert "python" in diagnostic.casefold()
+    assert len(diagnostic) <= 256
+    assert str(ROOT) not in diagnostic
+
+
+@pytest.mark.parametrize("native_error_preference", (False, True))
+def test_powershell_file_bootstrap_missing_python_returns_portable_failure(
+    native_error_preference: bool, tmp_path: Path
+) -> None:
+    executable = shutil.which("pwsh")
+    if executable is None:
+        pytest.skip("pwsh is unavailable in the current environment")
+    caller_cwd = tmp_path / "caller cwd"
+    caller_cwd.mkdir()
+    environment = _environment()
+    environment["PATH"] = str(caller_cwd)
+
+    result = _run_powershell_file_bootstrap(
+        executable,
+        [],
+        caller_cwd,
+        environment,
+        tmp_path / "missing-python-bootstrap.ps1",
+        native_error_preference=native_error_preference,
+    )
 
     diagnostic = result.stderr.decode("utf-8", errors="replace")
     assert result.returncode == 127
