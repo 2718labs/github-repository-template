@@ -92,12 +92,13 @@ def normalize_output_path(value: str) -> PurePosixPath:
         raise _unsafe("output syntax")
     if "\\" in value:
         raise _unsafe("output syntax")
+    segments = value.split("/")
+    if any(segment in {"", ".", ".."} for segment in segments):
+        raise _unsafe("output syntax")
 
     windows_path = PureWindowsPath(value)
     posix_path = PurePosixPath(value)
     if windows_path.drive or windows_path.root or posix_path.is_absolute():
-        raise _unsafe("output syntax")
-    if any(segment in {".", ".."} for segment in value.split("/")):
         raise _unsafe("output syntax")
     return posix_path
 

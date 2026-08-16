@@ -4,6 +4,7 @@ import os
 import stat
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 import pytest
 from template_tools.errors import PathSafetyError
@@ -97,6 +98,8 @@ def test_safe_target_rejects_symlink_target(tmp_path: Path) -> None:
         "./file",
         "folder/../file",
         "folder/./file",
+        "folder//file",
+        "folder/",
         "/absolute/file",
         "C:\\output\\file",
         "C:/output/file",
@@ -187,12 +190,15 @@ def test_iter_regular_files_rejects_symlink_file_entry(tmp_path: Path) -> None:
     assert_path_unsafe(lambda: iter_regular_files(layer))
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO creation unavailable on this platform")
 def test_iter_regular_files_rejects_special_file(tmp_path: Path) -> None:
     layer = tmp_path / "layer"
     layer.mkdir()
     fifo = layer / "special"
-    os.mkfifo(fifo)
+    fifo_creator = getattr(os, "mkfifo", None)
+    if fifo_creator is None:
+        pytest.skip("FIFO creation unavailable on this platform")
+    create_fifo = cast(Callable[[str], None], fifo_creator)
+    create_fifo(str(fifo))
 
     assert stat.S_ISFIFO(fifo.lstat().st_mode)
     assert_path_unsafe(lambda: iter_regular_files(layer))
