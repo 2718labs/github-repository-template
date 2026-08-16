@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
-from typing import cast
+from typing import cast, get_type_hints
 
 import pytest
 
@@ -151,9 +151,19 @@ def _client(
     *,
     timeout: float = 0.25,
     max_pages: int = 20,
+    clock: Callable[[], float] | None = None,
 ):
     from template_tools.github_api import GitHubClient
 
+    if clock is not None:
+        return GitHubClient(
+            token=TOKEN,
+            base_url=base_url,
+            timeout=timeout,
+            sleep=sleeps.append,
+            clock=clock,
+            max_pages=max_pages,
+        )
     return GitHubClient(
         token=TOKEN,
         base_url=base_url,
@@ -302,6 +312,78 @@ def test_rate_limit_429_retries_once_with_injected_bounded_retry_after() -> None
     assert len(server.receipts) == 2
 
 
+@pytest.mark.parametrize(
+    ("headers", "clock"),
+    [
+        ((("Retry-After", "120"),), lambda: 1_700_000_000.0),
+        (
+            (("X-RateLimit-Remaining", "0"), ("X-RateLimit-Reset", "1700000120")),
+            lambda: 1_700_000_000.0,
+        ),
+    ],
+    ids=["retry-after", "rate-limit-reset"],
+)
+def test_rate_limit_delay_above_bound_fails_without_sleep_or_retry(
+    headers: tuple[tuple[str, str], ...],
+    clock: Callable[[], float],
+) -> None:
+    from template_tools.github_api import GitHubApiError
+
+    with _fake_server(
+        [
+            _json_plan(429, {"message": "wait"}, headers=headers),
+            _json_plan(200, {"unexpected": True}),
+        ]
+    ) as server:
+        sleeps: list[float] = []
+        with pytest.raises(GitHubApiError) as caught:
+            _client(server.base_url, sleeps, clock=clock).get_json("/rate-limit")
+
+    assert caught.value.category == "rate_limit"
+    assert caught.value.status == 429
+    assert caught.value.attempts == 1
+    assert sleeps == []
+    assert len(server.receipts) == 1
+
+
+def test_rate_limit_reset_uses_injected_clock_and_exact_short_delay() -> None:
+    with _fake_server(
+        [
+            _json_plan(
+                429,
+                {"message": "wait"},
+                headers=(
+                    ("X-RateLimit-Remaining", "0"),
+                    ("X-RateLimit-Reset", "1700000000"),
+                ),
+            ),
+            _json_plan(200, {"ok": True}),
+        ]
+    ) as server:
+        sleeps: list[float] = []
+        result = _client(
+            server.base_url,
+            sleeps,
+            clock=lambda: 1_699_999_999.75,
+        ).get_json("/rate-limit")
+
+    assert result == {"ok": True}
+    assert sleeps == [0.25]
+    assert len(server.receipts) == 2
+
+
+def test_rate_limit_without_timing_headers_waits_full_fallback() -> None:
+    with _fake_server(
+        [_json_plan(429, {"message": "wait"}), _json_plan(200, {"ok": True})]
+    ) as server:
+        sleeps: list[float] = []
+        result = _client(server.base_url, sleeps).get_json("/rate-limit")
+
+    assert result == {"ok": True}
+    assert sleeps == [60.0]
+    assert len(server.receipts) == 2
+
+
 @pytest.mark.parametrize("status", [502, 503, 504])
 def test_each_retryable_server_status_has_one_bounded_retry(status: int) -> None:
     plans = [_json_plan(status, {"message": "temporary"}), _json_plan(200, {"ok": status})]
@@ -336,6 +418,60 @@ def test_retry_exhaustion_stops_after_exactly_three_attempts_without_body_leakag
     assert len(server.receipts) == 3
     assert "response-body-secret" not in str(error)
     assert "hidden-query" not in str(error)
+
+
+@pytest.mark.parametrize("method", ["post", "patch"])
+@pytest.mark.parametrize(
+    ("failure", "timeout"),
+    [
+        (_ResponsePlan(status=0, close_connection=True), 0.25),
+        (_json_plan(502, {"message": "upstream failed"}), 0.25),
+        (_ResponsePlan(status=200, delay_seconds=0.05), 0.001),
+    ],
+    ids=["connection", "status", "timeout"],
+)
+def test_non_idempotent_write_is_never_replayed_after_uncertain_failure(
+    method: str,
+    failure: _ResponsePlan,
+    timeout: float,
+) -> None:
+    from template_tools.github_api import GitHubApiError
+
+    with _fake_server([failure, _json_plan(200, {"unexpected": True})]) as server:
+        sleeps: list[float] = []
+        client = _client(server.base_url, sleeps, timeout=timeout)
+        with pytest.raises(GitHubApiError) as caught:
+            if method == "post":
+                client.post_json("/mutation", {"value": 1})
+            else:
+                client.patch_json("/mutation", {"value": 1})
+
+    assert caught.value.category == "uncertain"
+    assert caught.value.attempts == 1
+    assert sleeps == []
+    assert [receipt.method for receipt in server.receipts] == [method.upper()]
+
+
+def test_delete_is_replay_safe_but_always_returns_none() -> None:
+    from template_tools.github_api import GitHubClient
+
+    with _fake_server(
+        [
+            _ResponsePlan(status=0, close_connection=True),
+            _json_plan(200, {"discarded": True}),
+            _ResponsePlan(status=204),
+        ]
+    ) as server:
+        sleeps: list[float] = []
+        client = _client(server.base_url, sleeps)
+        first = client.delete("/resource/1")
+        second = client.delete("/resource/2")
+
+    assert get_type_hints(GitHubClient.delete)["return"] is type(None)
+    assert first is None
+    assert second is None
+    assert sleeps == [1.0]
+    assert [receipt.method for receipt in server.receipts] == ["DELETE", "DELETE", "DELETE"]
 
 
 def test_rate_limited_403_is_classified_but_not_retried() -> None:
@@ -389,6 +525,27 @@ def test_timeout_is_retried_at_most_three_times_with_injected_sleep() -> None:
     assert caught.value.attempts == 3
     assert sleeps == [1.0, 2.0]
     assert len(server.receipts) == 3
+
+
+@pytest.mark.parametrize("depth", [100, 100_000], ids=["post-parse-bound", "parser-bound"])
+def test_deep_json_is_normalized_to_bounded_typed_protocol_error(depth: int) -> None:
+    from template_tools.github_api import GitHubApiError
+
+    body = b"[" * depth + b"0" + b"]" * depth
+    assert len(body) < 1_048_576
+    with _fake_server(
+        [_ResponsePlan(status=200, body=body, headers=(("Content-Type", "application/json"),))]
+    ) as server:
+        sleeps: list[float] = []
+        with pytest.raises(GitHubApiError) as caught:
+            _client(server.base_url, sleeps).get_json("/deep?query_secret=hidden-query")
+
+    assert caught.value.category == "protocol"
+    assert caught.value.status == 200
+    assert caught.value.attempts == 1
+    assert sleeps == []
+    assert len(server.receipts) == 1
+    assert "hidden-query" not in str(caught.value)
 
 
 def test_pagination_rejects_external_next_link_before_any_external_request() -> None:

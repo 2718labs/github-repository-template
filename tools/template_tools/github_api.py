@@ -25,6 +25,7 @@ _DEFAULT_USER_AGENT: Final = "2718lab-template-github-client/1"
 _MAX_ATTEMPTS: Final = 3
 _MAX_PAGES: Final = 100
 _MAX_RESPONSE_BYTES: Final = 1_048_576
+_MAX_JSON_DEPTH: Final = 64
 _MAX_RETRY_DELAY_SECONDS: Final = 60.0
 _MAX_REQUEST_ID_LENGTH: Final = 128
 _MAX_DOCUMENTATION_URL_LENGTH: Final = 256
@@ -32,6 +33,7 @@ _MAX_LINK_HEADER_LENGTH: Final = 8_192
 _MAX_RATE_LIMIT_VALUE: Final = 1_000_000_000
 _MAX_RATE_RESET_VALUE: Final = 100_000_000_000
 _RETRYABLE_STATUSES: Final = frozenset({429, 502, 503, 504})
+_REPLAY_SAFE_METHODS: Final = frozenset({"DELETE", "GET"})
 _REQUEST_ID_PATTERN: Final = re.compile(r"[A-Za-z0-9._:-]+\Z")
 
 
@@ -182,9 +184,27 @@ def _decode_json(body: bytes) -> object | None:
     if not body:
         return None
     try:
-        return json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        value = json.loads(body.decode("utf-8"))
+        _validate_json_depth(value)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
         raise _ProtocolError from error
+    return value
+
+
+def _validate_json_depth(value: object) -> None:
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, list):
+            if depth >= _MAX_JSON_DEPTH:
+                raise _ProtocolError
+            items = cast(list[object], current)
+            stack.extend((item, depth + 1) for item in items)
+        elif isinstance(current, dict):
+            if depth >= _MAX_JSON_DEPTH:
+                raise _ProtocolError
+            mapping = cast(dict[object, object], current)
+            stack.extend((item, depth + 1) for item in mapping.values())
 
 
 def _bounded_integer(headers: Mapping[str, str], name: str, maximum: int) -> int | None:
@@ -304,6 +324,7 @@ class GitHubClient:
         base_url: str,
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.time,
         user_agent: str = _DEFAULT_USER_AGENT,
         api_version: str = _API_VERSION,
         max_pages: int = _MAX_PAGES,
@@ -314,6 +335,9 @@ class GitHubClient:
         if not callable(sleep):
             raise ValueError("sleep must be callable")
         self._sleep = sleep
+        if not callable(clock):
+            raise ValueError("clock must be callable")
+        self._clock = clock
         self._user_agent = _nonempty_string(user_agent, label="user_agent")
         self._api_version = _nonempty_string(api_version, label="api_version")
         self._max_pages = _positive_page_bound(max_pages)
@@ -378,9 +402,9 @@ class GitHubClient:
         )
         return response.data
 
-    def delete(self, path: str) -> object | None:
-        """Perform one bounded DELETE and preserve 204 as ``None``."""
-        return self._request_json("DELETE", self._url_for_path(path), body=None).data
+    def delete(self, path: str) -> None:
+        """Perform one bounded DELETE and discard any response representation."""
+        self._request_json("DELETE", self._url_for_path(path), body=None)
 
     def _url_for_path(self, path: object) -> str:
         if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
@@ -475,8 +499,29 @@ class GitHubClient:
                         status=error.code,
                         headers=headers,
                     ) from None
+                if error.code in _RETRYABLE_STATUSES and method not in _REPLAY_SAFE_METHODS:
+                    raise self._error(
+                        category="uncertain",
+                        attempts=attempt,
+                        status=error.code,
+                        headers=headers,
+                        body=raw_body,
+                    ) from None
                 if error.code in _RETRYABLE_STATUSES and attempt < _MAX_ATTEMPTS:
-                    self._sleep(self._retry_delay(headers, attempt))
+                    delay = self._retry_delay(
+                        headers,
+                        attempt,
+                        rate_limited=error.code == 429,
+                    )
+                    if delay is None:
+                        raise self._error(
+                            category=_error_category(error.code, headers),
+                            attempts=attempt,
+                            status=error.code,
+                            headers=headers,
+                            body=raw_body,
+                        ) from None
+                    self._sleep(delay)
                     continue
                 raise self._error(
                     category=_error_category(error.code, headers),
@@ -486,13 +531,17 @@ class GitHubClient:
                     body=raw_body,
                 ) from None
             except TimeoutError:
+                if method not in _REPLAY_SAFE_METHODS:
+                    raise self._error(category="uncertain", attempts=attempt) from None
                 if attempt < _MAX_ATTEMPTS:
-                    self._sleep(self._retry_delay({}, attempt))
+                    self._sleep(self._retry_delay({}, attempt, rate_limited=False) or 0.0)
                     continue
                 raise self._error(category="timeout", attempts=attempt) from None
             except (URLError, OSError):
+                if method not in _REPLAY_SAFE_METHODS:
+                    raise self._error(category="uncertain", attempts=attempt) from None
                 if attempt < _MAX_ATTEMPTS:
-                    self._sleep(self._retry_delay({}, attempt))
+                    self._sleep(self._retry_delay({}, attempt, rate_limited=False) or 0.0)
                     continue
                 raise self._error(category="connection", attempts=attempt) from None
             except _ResponseTooLargeError:
@@ -522,7 +571,13 @@ class GitHubClient:
             return _Response(status=status, headers=headers, data=data)
         raise self._error(category="connection", attempts=_MAX_ATTEMPTS)
 
-    def _retry_delay(self, headers: Mapping[str, str], attempt: int) -> float:
+    def _retry_delay(
+        self,
+        headers: Mapping[str, str],
+        attempt: int,
+        *,
+        rate_limited: bool,
+    ) -> float | None:
         retry_after = headers.get("retry-after")
         if retry_after is not None and len(retry_after) <= 20:
             try:
@@ -530,7 +585,24 @@ class GitHubClient:
             except ValueError:
                 delay = -1.0
             if math.isfinite(delay) and delay >= 0:
-                return min(delay, _MAX_RETRY_DELAY_SECONDS)
+                if delay > _MAX_RETRY_DELAY_SECONDS:
+                    return None
+                return delay
+        if headers.get("x-ratelimit-remaining") == "0":
+            reset = _bounded_integer(headers, "x-ratelimit-reset", _MAX_RATE_RESET_VALUE)
+            if reset is not None:
+                try:
+                    now = float(self._clock())
+                except (TypeError, ValueError, OverflowError):
+                    return None
+                if not math.isfinite(now):
+                    return None
+                delay = max(0.0, float(reset) - now)
+                if delay > _MAX_RETRY_DELAY_SECONDS:
+                    return None
+                return delay
+        if rate_limited:
+            return _MAX_RETRY_DELAY_SECONDS
         return min(float(2 ** (attempt - 1)), _MAX_RETRY_DELAY_SECONDS)
 
     def _error(
