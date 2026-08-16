@@ -1,0 +1,32 @@
+{
+  "artifact_patterns": [
+    "dist/index.d.ts",
+    "dist/index.js"
+  ],
+  "commands": [
+    [
+      "pnpm",
+      "install",
+      "--frozen-lockfile"
+    ],
+    [
+      "pnpm",
+      "lint"
+    ],
+    [
+      "pnpm",
+      "typecheck"
+    ],
+    [
+      "pnpm",
+      "test",
+      "--",
+      "--run"
+    ],
+    [
+      "pnpm",
+      "build"
+    ]
+  ],
+  "schema_version": 1
+}
