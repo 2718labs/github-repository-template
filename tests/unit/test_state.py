@@ -891,6 +891,24 @@ def test_build_state_merges_baseline_with_nonreserved_custom_inputs(tmp_path: Pa
     assert inputs["variant"] == "quality"
 
 
+def test_build_state_rejects_non_utf8_custom_input_without_writing_target(
+    tmp_path: Path,
+) -> None:
+    plan, manifest, request = _plan(tmp_path / "repo")
+    target = tmp_path / "generated"
+
+    with pytest.raises(StateError, match="JSON-safe"):
+        build_state(
+            plan,
+            manifest,
+            request,
+            template_source_commit=SOURCE_COMMIT,
+            inputs={"variant": "\ud800"},
+        )
+
+    assert not target.exists()
+
+
 @pytest.mark.parametrize("reserved", sorted(DEFAULT_INPUT_KEYS))
 def test_build_state_rejects_custom_input_that_contradicts_request_baseline(
     tmp_path: Path, reserved: str

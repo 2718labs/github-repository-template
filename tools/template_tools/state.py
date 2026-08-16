@@ -159,9 +159,9 @@ def _encode(payload: Mapping[str, object]) -> bytes:
             indent=2,
             allow_nan=False,
         )
-    except (TypeError, ValueError):
+        return f"{text}\n".encode()
+    except (UnicodeEncodeError, ValueError):
         raise _invalid("state payload is not JSON-safe") from None
-    return f"{text}\n".encode()
 
 
 @dataclass(frozen=True)
