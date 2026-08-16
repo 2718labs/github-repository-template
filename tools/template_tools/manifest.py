@@ -14,6 +14,7 @@ from typing import cast
 from template_tools.errors import ManifestError, PathSafetyError
 from template_tools.models import LayerSpec, PackSpec, ProfileSpec, TemplateManifest
 from template_tools.paths import ensure_within
+from template_tools.safeio import SafeReadError, read_regular_file
 
 _TOP_LEVEL_KEYS = frozenset(
     {
@@ -89,37 +90,11 @@ def _is_link_or_reparse(metadata: os.stat_result) -> bool:
     return stat.S_ISLNK(metadata.st_mode) or bool(attributes & 0x0400)
 
 
-def _identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (
-        metadata.st_dev,
-        metadata.st_ino,
-        metadata.st_size,
-        metadata.st_mtime_ns,
-        metadata.st_mode,
-    )
-
-
-def _read_regular(path: Path, label: str) -> bytes:
+def _read_regular(root: Path, path: Path, label: str) -> bytes:
     try:
-        before = path.lstat()
-        if _is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
-            raise _invalid(f"{label} is not a regular non-link file")
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            opened = os.fstat(stream.fileno())
-            if _is_link_or_reparse(opened) or not stat.S_ISREG(opened.st_mode):
-                raise _invalid(f"opened {label} is not a regular non-link file")
-            if _identity(before) != _identity(opened):
-                raise _invalid(f"{label} identity changed before open")
-            payload = stream.read()
-            after = os.fstat(stream.fileno())
-            if _is_link_or_reparse(after) or not stat.S_ISREG(after.st_mode):
-                raise _invalid(f"{label} changed type during read")
-            if _identity(opened) != _identity(after):
-                raise _invalid(f"{label} identity changed during read")
-            return payload
-    except OSError:
-        raise _invalid(f"cannot read {label}") from None
+        return read_regular_file(root, path, label=label).data
+    except SafeReadError as error:
+        raise _invalid(str(error)) from None
 
 
 def _string_list(value: object, label: str) -> tuple[str, ...]:
@@ -298,7 +273,7 @@ def load_manifest(path: Path) -> TemplateManifest:
         raise _invalid(f"cannot read manifest: {path.name}") from None
     try:
         manifest_path = ensure_within(path.parent, path)
-        raw_bytes = _read_regular(manifest_path, f"manifest {path.name}")
+        raw_bytes = _read_regular(manifest_path.parent, manifest_path, f"manifest {path.name}")
         raw = json.loads(raw_bytes, object_pairs_hook=_reject_duplicate_exact_keys)
     except PathSafetyError:
         raise _invalid("manifest path contains a link or reparse point") from None
@@ -341,7 +316,7 @@ def load_manifest(path: Path) -> TemplateManifest:
     action_lock = _reference_path(
         repository_root, manifest["action_lock"], "action_lock", directory=False
     )
-    action_lock_bytes = _read_regular(action_lock, "action lock")
+    action_lock_bytes = _read_regular(repository_root, action_lock, "action lock")
 
     return TemplateManifest(
         path=manifest_path,

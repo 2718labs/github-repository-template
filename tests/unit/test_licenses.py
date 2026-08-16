@@ -12,6 +12,7 @@ from types import MappingProxyType
 
 import pytest
 import template_tools.licenses as licenses_module
+import template_tools.state as state_module
 from template_tools.errors import StateError
 from template_tools.licenses import select_license, verify_license_catalog
 from template_tools.models import (
@@ -291,6 +292,65 @@ def test_effective_derivative_policy_handles_deep_forged_inheritance_iteratively
             replace(manifest, profiles=MappingProxyType(profiles)),
             _request(profile="child-1099", license_name="MIT"),
         )
+
+
+def test_effective_derivative_policy_rejects_forged_cycle_iteratively() -> None:
+    """CYCLIC_FORGED: defensive selection must reject a graph bypassing the loader."""
+    manifest = _manifest()
+    layer = manifest.profiles["python"].layers
+    profiles = {
+        "cycle-a": ProfileSpec(
+            name="cycle-a",
+            layers=layer,
+            extends=("cycle-b",),
+            contains_astrbot_derivative=False,
+        ),
+        "cycle-b": ProfileSpec(
+            name="cycle-b",
+            layers=layer,
+            extends=("cycle-a",),
+            contains_astrbot_derivative=False,
+        ),
+    }
+
+    with pytest.raises(StateError, match="cycle"):
+        select_license(
+            replace(manifest, profiles=MappingProxyType(profiles)),
+            _request(profile="cycle-a", license_name="MIT"),
+        )
+
+
+def test_effective_derivative_policy_accepts_1100_level_valid_chain_without_recursion() -> None:
+    manifest = _manifest()
+    layer = manifest.profiles["python"].layers
+    profiles: dict[str, ProfileSpec] = {
+        "root": ProfileSpec(
+            name="root",
+            layers=layer,
+            extends=(),
+            contains_astrbot_derivative=False,
+        )
+    }
+    for index in range(1100):
+        name = f"child-{index}"
+        parent = "root" if index == 0 else f"child-{index - 1}"
+        profiles[name] = ProfileSpec(
+            name=name,
+            layers=layer,
+            extends=(parent,),
+            contains_astrbot_derivative=False,
+        )
+
+    selection = select_license(
+        replace(manifest, profiles=MappingProxyType(profiles)),
+        _request(profile="child-1099", license_name="MIT"),
+    )
+
+    assert selection.spdx_id == "MIT"
+
+
+def test_supported_spdx_ids_have_one_shared_export() -> None:
+    assert licenses_module.SUPPORTED_LICENSE_IDS is state_module.SUPPORTED_LICENSE_IDS
 
 
 def test_generation_request_omitted_license_defaults_to_agpl() -> None:

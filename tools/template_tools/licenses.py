@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -17,9 +15,10 @@ from template_tools.errors import PathSafetyError, StateError
 from template_tools.models import GenerationRequest, TemplateManifest
 from template_tools.paths import ensure_within
 from template_tools.render import PlannedFile
+from template_tools.safeio import SafeReadError, read_regular_file
 
 _CATALOG_KEYS = frozenset({"schema_version", "repository", "commit", "licenses"})
-_LICENSE_IDS = frozenset({"AGPL-3.0-only", "MIT", "Apache-2.0"})
+SUPPORTED_LICENSE_IDS = frozenset({"AGPL-3.0-only", "MIT", "Apache-2.0"})
 _OFFICIAL_REPOSITORY = "https://github.com/spdx/license-list-data"
 _OFFICIAL_COMMIT = "5bf6d9610255540bfbee6890765a616042bf1e11"
 _OFFICIAL_DIGESTS = MappingProxyType(
@@ -46,42 +45,11 @@ def _exact_keys(value: Mapping[str, object], expected: frozenset[str], label: st
         raise _invalid(f"{label} is missing keys: {', '.join(missing)}")
 
 
-def _is_link_or_reparse(metadata: os.stat_result) -> bool:
-    attributes = getattr(metadata, "st_file_attributes", 0) or 0
-    return stat.S_ISLNK(metadata.st_mode) or bool(attributes & 0x0400)
-
-
-def _identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (
-        metadata.st_dev,
-        metadata.st_ino,
-        metadata.st_size,
-        metadata.st_mtime_ns,
-        metadata.st_mode,
-    )
-
-
-def _read_bytes(path: Path, label: str) -> bytes:
+def _read_bytes(root: Path, path: Path, label: str) -> bytes:
     try:
-        before = path.lstat()
-        if _is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
-            raise _invalid(f"{label} is not a regular non-link file")
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            opened = os.fstat(stream.fileno())
-            if _is_link_or_reparse(opened) or not stat.S_ISREG(opened.st_mode):
-                raise _invalid(f"opened {label} is not a regular non-link file")
-            if _identity(before) != _identity(opened):
-                raise _invalid(f"{label} identity changed before open")
-            data = stream.read()
-            after = os.fstat(stream.fileno())
-            if _is_link_or_reparse(after) or not stat.S_ISREG(after.st_mode):
-                raise _invalid(f"{label} changed type during read")
-            if _identity(opened) != _identity(after):
-                raise _invalid(f"{label} identity changed during read")
-            return data
-    except OSError:
-        raise _invalid(f"cannot read {label}") from None
+        return read_regular_file(root, path, label=label).data
+    except SafeReadError as error:
+        raise _invalid(str(error)) from None
 
 
 def _canonical_text(data: bytes, label: str) -> str:
@@ -133,22 +101,36 @@ class LicenseSelection:
 
 
 def _effective_derivative_policy(manifest: TemplateManifest, profile_name: str) -> bool:
-    pending = [profile_name]
-    visited: set[str] = set()
-    effective = False
+    state: dict[str, int] = {}
+    effective: dict[str, bool] = {}
+    pending: list[tuple[str, bool]] = [(profile_name, False)]
     while pending:
-        name = pending.pop()
-        if name in visited:
-            continue
-        visited.add(name)
+        name, finish = pending.pop()
         profile = manifest.profiles.get(name)
         if profile is None:
             raise _invalid(f"unknown inherited profile: {name}")
+        current = state.get(name, 0)
+        if finish:
+            effective[name] = profile.contains_astrbot_derivative or any(
+                effective[parent] for parent in profile.extends
+            )
+            state[name] = 2
+            continue
+        if current == 1:
+            raise _invalid(f"profile inheritance cycle: {name}")
+        if current == 2:
+            continue
         if type(profile.contains_astrbot_derivative) is not bool:
             raise _invalid("contains_astrbot_derivative must be a boolean")
-        effective = effective or profile.contains_astrbot_derivative
-        pending.extend(profile.extends)
-    return effective
+        state[name] = 1
+        pending.append((name, True))
+        for parent in reversed(profile.extends):
+            parent_state = state.get(parent, 0)
+            if parent_state == 1:
+                raise _invalid(f"profile inheritance cycle: {parent}")
+            if parent_state != 2:
+                pending.append((parent, False))
+    return effective[profile_name]
 
 
 def verify_license_catalog(
@@ -160,7 +142,7 @@ def verify_license_catalog(
         else manifest.repository_root / "blueprint" / "licenses" / "digests.json"
     )
     path = _safe_candidate(manifest.repository_root, path, "license catalog")
-    raw_bytes = _read_bytes(path, "license catalog")
+    raw_bytes = _read_bytes(manifest.repository_root, path, "license catalog")
     _canonical_text(raw_bytes, "license catalog")
     try:
         raw = json.loads(raw_bytes)
@@ -188,7 +170,7 @@ def verify_license_catalog(
     if any(not isinstance(name, str) for name in digest_values):
         raise _invalid("license catalog contains a non-string SPDX identifier")
     digests = cast(dict[str, object], raw_digests)
-    if frozenset(digests) != _LICENSE_IDS:
+    if frozenset(digests) != SUPPORTED_LICENSE_IDS:
         raise _invalid("license catalog SPDX set does not match the supported set")
     if set(manifest.licenses) != set(digests):
         raise _invalid("license catalog SPDX set does not match the manifest")
@@ -210,7 +192,7 @@ def verify_license_catalog(
         )
         if configured_path != canonical_path:
             raise _invalid(f"canonical license path mismatch for {spdx_id}")
-        payload = _read_bytes(expected_path, f"license {spdx_id}")
+        payload = _read_bytes(manifest.repository_root, expected_path, f"license {spdx_id}")
         _canonical_text(payload, f"license {spdx_id}")
         if hashlib.sha256(payload).hexdigest() != digest:
             raise _invalid(f"license digest mismatch for {spdx_id}")

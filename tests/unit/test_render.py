@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import cast
 
 import pytest
 import template_tools.render as render_module
@@ -721,6 +722,56 @@ def test_attach_planned_files_rejects_unsafe_or_unverified_additions(
         attach_planned_files(plan, (candidate,))
 
 
+@pytest.mark.parametrize(
+    ("mutation", "replacement"),
+    (
+        ("source-path-type", "not-a-path"),
+        ("source-path-outside", None),
+        ("source-layer-empty", ""),
+        ("source-layer-nonascii", "许可证"),
+        ("source-layer-noncanonical", " Python "),
+        ("binary-not-bool", 1),
+    ),
+)
+def test_attach_planned_files_rejects_forged_plannedfile_metadata(
+    tmp_path: Path, mutation: str, replacement: object
+) -> None:
+    """FORGED_PLANNEDFILE: additions must bind canonical in-repository metadata."""
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+    payload = b"license\n"
+    candidate = PlannedFile(
+        output_path=PurePosixPath("LICENSE"),
+        source_path=tmp_path / "canonical-license.txt",
+        source_layer="license",
+        mode=0o644,
+        binary=False,
+        rendered_bytes=payload,
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    if mutation == "source-path-type":
+        candidate = replace(candidate, source_path=cast(Path, replacement))
+    elif mutation == "source-path-outside":
+        candidate = replace(candidate, source_path=tmp_path.parent / "outside.txt")
+    elif mutation.startswith("source-layer"):
+        candidate = replace(candidate, source_layer=cast(str, replacement))
+    else:
+        candidate = replace(candidate, binary=cast(bool, replacement))
+
+    with pytest.raises(RenderError, match=r"source|layer|binary"):
+        attach_planned_files(plan, (candidate,))
+
+
+def test_attach_planned_files_rejects_empty_additions(tmp_path: Path) -> None:
+    _write(tmp_path / "blueprint/core/a.txt", "a")
+    (tmp_path / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(tmp_path), _request(), tmp_path)
+
+    with pytest.raises(RenderError, match="empty"):
+        attach_planned_files(plan, ())
+
+
 def test_tree_digest_excludes_absolute_source_root(tmp_path: Path) -> None:
     plans: list[RenderPlan] = []
     for name in ("one", "two"):
@@ -809,6 +860,39 @@ def test_materialize_always_rejects_forged_ordinary_state_path_relations(
 
     with pytest.raises(RenderError, match="reserved state path"):
         materialize(forged_plan, target)
+
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "replacement"),
+    (
+        ("source-path-type", "not-a-path"),
+        ("source-path-outside", None),
+        ("source-layer", " Python "),
+        ("binary", 1),
+    ),
+)
+def test_materialize_rejects_forged_plannedfile_metadata_before_write(
+    tmp_path: Path, mutation: str, replacement: object
+) -> None:
+    root = tmp_path / "template"
+    _write(root / "blueprint/core/a.txt", "a")
+    (root / "blueprint/profiles/python").mkdir(parents=True)
+    plan = plan_render(_manifest(root), _request(), root)
+    original = plan.files[0]
+    if mutation == "source-path-type":
+        forged = replace(original, source_path=cast(Path, replacement))
+    elif mutation == "source-path-outside":
+        forged = replace(original, source_path=tmp_path / "outside.txt")
+    elif mutation == "source-layer":
+        forged = replace(original, source_layer=cast(str, replacement))
+    else:
+        forged = replace(original, binary=cast(bool, replacement))
+    target = tmp_path / "generated"
+
+    with pytest.raises(RenderError, match=r"source|layer|binary"):
+        materialize(replace(plan, files=(forged,), state=_state()), target)
 
     assert not target.exists()
 

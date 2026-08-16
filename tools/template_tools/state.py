@@ -14,11 +14,12 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import cast
 
-from template_tools.errors import PathSafetyError, StateError
-from template_tools.licenses import select_license
+from template_tools.errors import PathSafetyError, RenderError, StateError
+from template_tools.licenses import SUPPORTED_LICENSE_IDS, select_license
 from template_tools.models import GenerationRequest, TemplateManifest
 from template_tools.paths import ensure_within, normalize_output_path
-from template_tools.render import PlannedState, RenderPlan
+from template_tools.render import PlannedState, RenderPlan, validate_render_plan
+from template_tools.safeio import SafeReadError, read_regular_file
 
 _TOP_LEVEL_KEYS = frozenset(
     {
@@ -36,6 +37,17 @@ _TOP_LEVEL_KEYS = frozenset(
 )
 _FILE_KEYS = frozenset({"path", "mode", "sha256"})
 _STATE_PATH = PurePosixPath(".2718lab/template-state.json")
+_BASELINE_INPUT_KEYS = frozenset(
+    {
+        "repository_name",
+        "package_import",
+        "display_name",
+        "description",
+        "github_owner",
+        "default_branch",
+        "year",
+    }
+)
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -74,25 +86,10 @@ def _directory_identity(metadata: os.stat_result) -> tuple[int, int, int]:
 
 def _read_regular(path: Path, label: str) -> tuple[bytes, os.stat_result]:
     try:
-        before = path.lstat()
-        if _is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
-            raise _invalid(f"{label} is not a regular non-link file")
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            opened = os.fstat(stream.fileno())
-            if _is_link_or_reparse(opened) or not stat.S_ISREG(opened.st_mode):
-                raise _invalid(f"opened {label} is not a regular non-link file")
-            if _identity(before) != _identity(opened):
-                raise _invalid(f"{label} identity changed before open")
-            data = stream.read()
-            after = os.fstat(stream.fileno())
-            if _is_link_or_reparse(after) or not stat.S_ISREG(after.st_mode):
-                raise _invalid(f"{label} changed type during read")
-            if _identity(opened) != _identity(after):
-                raise _invalid(f"{label} identity changed during read")
-            return data, opened
-    except OSError:
-        raise _invalid(f"cannot read {label}") from None
+        result = read_regular_file(Path(path.anchor), path, label=label)
+    except SafeReadError as error:
+        raise _invalid(str(error)) from None
+    return result.data, result.metadata
 
 
 def _read_bytes(path: Path, label: str) -> bytes:
@@ -219,10 +216,14 @@ def _tree_sha256(files: tuple[StateFile, ...]) -> str:
 
 
 def _state_files(plan: RenderPlan) -> tuple[StateFile, ...]:
+    try:
+        validated_files = validate_render_plan(plan)
+    except RenderError as error:
+        raise _invalid(f"plan validation failed: {error}") from None
     previous = ""
     casefold_paths: set[str] = set()
     result: list[StateFile] = []
-    for item in plan.files:
+    for item in validated_files:
         try:
             normalized = normalize_output_path(item.output_path.as_posix())
         except PathSafetyError:
@@ -273,6 +274,24 @@ def _default_inputs(request: GenerationRequest) -> Mapping[str, object]:
     }
 
 
+def _merged_inputs(
+    request: GenerationRequest,
+    custom: Mapping[str, object] | Mapping[object, object] | None,
+) -> Mapping[str, object]:
+    baseline = dict(_default_inputs(request))
+    if custom is None:
+        return MappingProxyType(baseline)
+    normalized = _normalize_json(custom, "inputs")
+    if not isinstance(normalized, Mapping):
+        raise _invalid("inputs must be an object")
+    normalized_mapping = cast(Mapping[str, object], normalized)
+    reserved = sorted(set(normalized_mapping).intersection(_BASELINE_INPUT_KEYS))
+    if reserved:
+        raise _invalid(f"inputs contains reserved request keys: {', '.join(reserved)}")
+    baseline.update(normalized_mapping)
+    return MappingProxyType(baseline)
+
+
 def _verify_provenance_file(
     manifest: TemplateManifest, path: Path, expected_digest: str, label: str
 ) -> str:
@@ -320,20 +339,17 @@ def build_state(
     )
     if len(license_files) != 1:
         raise _invalid("render plan must contain exactly one LICENSE")
+    files = _state_files(plan)
     expected_license = select_license(manifest, request).as_planned_file()
     if license_files[0] != expected_license:
         raise _invalid("render plan LICENSE does not match the canonical selection")
-    files = _state_files(plan)
     manifest_sha256 = _verify_provenance_file(
         manifest, manifest.path, manifest.manifest_sha256, "template manifest"
     )
     action_lock_sha256 = _verify_provenance_file(
         manifest, manifest.action_lock, manifest.action_lock_sha256, "action lock"
     )
-    requested_inputs: object = _default_inputs(request) if inputs is None else inputs
-    normalized_inputs = _normalize_json(requested_inputs, "inputs")
-    if not isinstance(normalized_inputs, Mapping):
-        raise _invalid("inputs must be an object")
+    normalized_inputs = _merged_inputs(request, inputs)
     state = GenerationState(
         schema_version=manifest.schema_version,
         template_source_commit=commit,
@@ -342,7 +358,7 @@ def build_state(
         profile=request.profile,
         packs=tuple(request.packs),
         license=request.license,
-        inputs=cast(Mapping[str, object], normalized_inputs),
+        inputs=normalized_inputs,
         files=files,
         tree_sha256=plan.tree_sha256,
     )
@@ -415,6 +431,44 @@ def _parse_file(value: object, index: int) -> StateFile:
     )
 
 
+def _parse_generation_request(
+    payload: Mapping[str, object],
+    packs: tuple[str, ...],
+    inputs: Mapping[str, object],
+) -> GenerationRequest:
+    missing_baseline = sorted(_BASELINE_INPUT_KEYS.difference(inputs))
+    if missing_baseline:
+        raise _invalid(f"inputs is missing request keys: {', '.join(missing_baseline)}")
+    raw_profile = _string(payload["profile"], "profile")
+    raw_license = _string(payload["license"], "license")
+    if raw_license not in SUPPORTED_LICENSE_IDS:
+        raise _invalid("license is not a supported canonical SPDX identifier")
+    try:
+        request = GenerationRequest(
+            profile=raw_profile,
+            repository_name=cast(str, inputs["repository_name"]),
+            package_import=cast(str, inputs["package_import"]),
+            display_name=cast(str, inputs["display_name"]),
+            description=cast(str, inputs["description"]),
+            license=raw_license,
+            packs=packs,
+            github_owner=cast(str, inputs["github_owner"]),
+            default_branch=cast(str, inputs["default_branch"]),
+            year=cast(int | str | None, inputs["year"]),
+        )
+    except ValueError as error:
+        raise _invalid(f"generation request is invalid: {error}") from None
+    baseline = _default_inputs(request)
+    if (
+        request.profile != raw_profile
+        or request.license != raw_license
+        or request.packs != packs
+        or any(inputs[key] != value for key, value in baseline.items())
+    ):
+        raise _invalid("generation request fields are not canonical")
+    return request
+
+
 def parse_state(data: bytes) -> GenerationState:
     try:
         text = data.decode("utf-8")
@@ -442,8 +496,8 @@ def parse_state(data: bytes) -> GenerationState:
     if any(not isinstance(item, str) for item in pack_values):
         raise _invalid("packs must be an array of strings")
     packs = tuple(cast(list[str], pack_values))
-    if len(set(packs)) != len(packs):
-        raise _invalid("packs contains duplicates")
+    if len({pack.casefold() for pack in packs}) != len(packs):
+        raise _invalid("packs contains case-insensitive duplicates")
     raw_inputs = payload["inputs"]
     if not isinstance(raw_inputs, dict):
         raise _invalid("inputs must be an object")
@@ -451,6 +505,8 @@ def parse_state(data: bytes) -> GenerationState:
     normalized_inputs = _normalize_json(input_values, "inputs")
     if not isinstance(normalized_inputs, Mapping):
         raise _invalid("inputs must be an object")
+    input_mapping = cast(Mapping[str, object], normalized_inputs)
+    request = _parse_generation_request(payload, packs, input_mapping)
     raw_files = payload["files"]
     if not isinstance(raw_files, list):
         raise _invalid("files must be an array")
@@ -479,15 +535,142 @@ def parse_state(data: bytes) -> GenerationState:
             payload["template_manifest_sha256"], 64, "template_manifest_sha256"
         ),
         action_lock_sha256=_hex(payload["action_lock_sha256"], 64, "action_lock_sha256"),
-        profile=_string(payload["profile"], "profile"),
+        profile=request.profile,
         packs=packs,
-        license=_string(payload["license"], "license"),
-        inputs=cast(Mapping[str, object], normalized_inputs),
+        license=request.license,
+        inputs=input_mapping,
         files=files,
         tree_sha256=tree_sha256,
     )
     if state.to_bytes() != data:
         raise _invalid("state bytes are not canonical JSON")
+    return state
+
+
+@dataclass(frozen=True)
+class _ObservedFile:
+    path: PurePosixPath
+    payload: bytes
+    identity: tuple[int, int, int, int, int]
+    mode: int
+
+
+@dataclass(frozen=True)
+class _ObservedDirectory:
+    path: str
+    identity: tuple[int, int, int]
+    entries: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _GeneratedSnapshot:
+    directories: tuple[_ObservedDirectory, ...]
+    files: tuple[_ObservedFile, ...]
+
+
+def _snapshot_generated_tree(safe_target: Path) -> _GeneratedSnapshot:
+    directories: dict[str, _ObservedDirectory] = {}
+    files: dict[str, _ObservedFile] = {}
+    seen_casefold: set[str] = set()
+    pending: list[tuple[Path, tuple[int, int, int] | None]] = [(safe_target, None)]
+    try:
+        while pending:
+            directory, expected_identity = pending.pop()
+            before = directory.lstat()
+            if _is_link_or_reparse(before) or not stat.S_ISDIR(before.st_mode):
+                raise _invalid("generated target contains a link or reparse point")
+            identity = _directory_identity(before)
+            if expected_identity is not None and identity != expected_identity:
+                raise _invalid("generated directory identity changed before traversal")
+            try:
+                with os.scandir(directory) as entries:
+                    child_names = tuple(sorted(entry.name for entry in entries))
+            except OSError:
+                raise _invalid("generated directory traversal failed") from None
+            relative_directory = directory.relative_to(safe_target).as_posix()
+            if relative_directory == ".":
+                relative_directory = ""
+            directories[relative_directory] = _ObservedDirectory(
+                path=relative_directory,
+                identity=identity,
+                entries=child_names,
+            )
+            child_directories: list[tuple[Path, tuple[int, int, int]]] = []
+            for name in child_names:
+                candidate = directory / name
+                metadata = candidate.lstat()
+                if _is_link_or_reparse(metadata):
+                    raise _invalid("generated file is not a regular non-link file")
+                relative = candidate.relative_to(safe_target).as_posix()
+                normalized = normalize_output_path(relative)
+                key = normalized.as_posix()
+                collision_key = key.casefold()
+                if collision_key in seen_casefold:
+                    raise _invalid("generated target contains case-insensitive duplicate paths")
+                seen_casefold.add(collision_key)
+                if stat.S_ISDIR(metadata.st_mode):
+                    child_directories.append((candidate, _directory_identity(metadata)))
+                    continue
+                if not stat.S_ISREG(metadata.st_mode):
+                    raise _invalid("generated target contains a non-regular file")
+                payload, opened = _read_regular(candidate, "generated file")
+                files[key] = _ObservedFile(
+                    path=normalized,
+                    payload=payload,
+                    identity=_identity(opened),
+                    mode=stat.S_IMODE(opened.st_mode) & 0o777,
+                )
+            pending.extend(reversed(child_directories))
+            after = directory.lstat()
+            if identity != _directory_identity(after):
+                raise _invalid("generated directory identity changed during traversal")
+    except StateError:
+        raise
+    except (OSError, PathSafetyError, ValueError):
+        raise _invalid("generated target cannot be safely verified") from None
+    return _GeneratedSnapshot(
+        directories=tuple(directories[path] for path in sorted(directories)),
+        files=tuple(files[path] for path in sorted(files)),
+    )
+
+
+def _expected_directories(state: GenerationState) -> set[str]:
+    expected = {".2718lab"}
+    for item in state.files:
+        parts = item.path.parts[:-1]
+        for length in range(1, len(parts) + 1):
+            expected.add(PurePosixPath(*parts[:length]).as_posix())
+    return expected
+
+
+def _validate_generated_snapshot(snapshot: _GeneratedSnapshot) -> GenerationState:
+    observed = {item.path.as_posix(): item for item in snapshot.files}
+    state_entry = observed.pop(_STATE_PATH.as_posix(), None)
+    if state_entry is None:
+        raise _invalid("generated state is missing")
+    if os.name != "nt" and state_entry.mode != 0o644:
+        raise _invalid("generated state file mode must be 0644")
+    state = parse_state(state_entry.payload)
+    expected = {item.path.as_posix(): item for item in state.files}
+    actual: dict[str, StateFile] = {}
+    for key, item in observed.items():
+        expected_item = expected.get(key)
+        mode = expected_item.mode if os.name == "nt" and expected_item is not None else item.mode
+        actual[key] = StateFile(path=item.path, mode=mode, sha256=_sha256(item.payload))
+    actual_files = tuple(actual[path] for path in sorted(actual))
+    if actual_files != state.files:
+        expected_paths = set(expected)
+        actual_paths = set(actual)
+        if expected_paths != actual_paths:
+            raise _invalid("generated file set does not match state")
+        if any(actual[path].mode != expected[path].mode for path in expected):
+            raise _invalid("generated file mode does not match state")
+        raise _invalid("generated file digest does not match state")
+    actual_directories = {item.path for item in snapshot.directories if item.path}
+    if actual_directories != _expected_directories(state):
+        raise _invalid("generated directory set does not match recorded files")
+    if _tree_sha256(actual_files) != state.tree_sha256:
+        raise _invalid("generated tree digest does not match state")
     return state
 
 
@@ -502,72 +685,12 @@ def verify_generated_state(target: Path) -> GenerationState:
     except OSError:
         raise _invalid("generated target cannot be inspected") from None
 
-    discovered: dict[str, tuple[PurePosixPath, bytes, os.stat_result]] = {}
-    pending: list[tuple[Path, tuple[int, int, int] | None]] = [
-        (safe_target, _directory_identity(target_metadata))
-    ]
-    try:
-        while pending:
-            directory, expected_identity = pending.pop()
-            before = directory.lstat()
-            if _is_link_or_reparse(before) or not stat.S_ISDIR(before.st_mode):
-                raise _invalid("generated target contains a link or reparse point")
-            if expected_identity is not None and _directory_identity(before) != expected_identity:
-                raise _invalid("generated directory identity changed before traversal")
-            try:
-                with os.scandir(directory) as entries:
-                    child_names = sorted(entry.name for entry in entries)
-            except OSError:
-                raise _invalid("generated directory traversal failed") from None
-            for name in child_names:
-                candidate = directory / name
-                metadata = candidate.lstat()
-                if _is_link_or_reparse(metadata):
-                    raise _invalid("generated file is not a regular non-link file")
-                if stat.S_ISDIR(metadata.st_mode):
-                    pending.append((candidate, _directory_identity(metadata)))
-                    continue
-                if not stat.S_ISREG(metadata.st_mode):
-                    raise _invalid("generated target contains a non-regular file")
-                payload, opened = _read_regular(candidate, "generated file")
-                relative = candidate.relative_to(safe_target).as_posix()
-                normalized = normalize_output_path(relative)
-                key = normalized.as_posix()
-                if key in discovered:
-                    raise _invalid("generated target contains duplicate paths")
-                discovered[key] = (normalized, payload, opened)
-            after = directory.lstat()
-            if _directory_identity(before) != _directory_identity(after):
-                raise _invalid("generated directory identity changed during traversal")
-    except StateError:
-        raise
-    except (OSError, PathSafetyError, ValueError):
-        raise _invalid("generated target cannot be safely verified") from None
-
-    state_key = _STATE_PATH.as_posix()
-    state_entry = discovered.pop(state_key, None)
-    if state_entry is None:
-        raise _invalid("generated state is missing")
-    state = parse_state(state_entry[1])
-    expected = {item.path.as_posix(): item for item in state.files}
-    actual: dict[str, StateFile] = {}
-    for key, (normalized, payload, opened) in discovered.items():
-        expected_item = expected.get(key)
-        mode = (
-            expected_item.mode
-            if os.name == "nt" and expected_item is not None
-            else (0o755 if stat.S_IMODE(opened.st_mode) & 0o111 else 0o644)
-        )
-        actual[key] = StateFile(path=normalized, mode=mode, sha256=_sha256(payload))
-    actual_files = tuple(actual[path] for path in sorted(actual))
-    if actual_files != state.files:
-        expected_paths = set(expected)
-        actual_paths = set(actual)
-        if expected_paths != actual_paths:
-            raise _invalid("generated file set does not match state")
-        if any(actual[path].mode != expected[path].mode for path in expected):
-            raise _invalid("generated file mode does not match state")
-        raise _invalid("generated file digest does not match state")
-    if _tree_sha256(actual_files) != state.tree_sha256:
-        raise _invalid("generated tree digest does not match state")
-    return state
+    first = _snapshot_generated_tree(safe_target)
+    state = _validate_generated_snapshot(first)
+    second = _snapshot_generated_tree(safe_target)
+    if first != second:
+        raise _invalid("generated tree changed during verification")
+    second_state = _validate_generated_snapshot(second)
+    if state != second_state:
+        raise _invalid("generated state changed during verification")
+    return second_state

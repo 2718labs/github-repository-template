@@ -31,14 +31,17 @@ def create_symlink(link: Path, target: Path, *, is_directory: bool) -> None:
         pytest.skip(f"symlink creation unavailable: {error.__class__.__name__}")
 
 
+def _junction_command(link: Path, target: Path) -> tuple[str, ...]:
+    return ("cmd", "/d", "/c", "mklink", "/J", str(link), str(target))
+
+
 def create_junction(link: Path, target: Path) -> None:
     """Create a real Windows junction or skip only when the host cannot do so."""
     if os.name != "nt":
         pytest.skip("junctions are only available on Windows")
-    command = f'mklink /J "{link}" "{target}"'
     try:
         result = subprocess.run(
-            ("cmd", "/d", "/c", command), check=False, capture_output=True, text=True
+            _junction_command(link, target), check=False, capture_output=True, text=True
         )
     except OSError as error:
         pytest.skip(f"junction creation unavailable: {error.__class__.__name__}")
@@ -336,3 +339,16 @@ def test_iter_regular_files_rejects_casefold_collision(tmp_path: Path) -> None:
         pytest.skip("case-sensitive names unavailable")
 
     assert_path_unsafe(lambda: iter_regular_files(layer))
+
+
+def test_path_junction_helper_uses_separate_cmd_argv(tmp_path: Path) -> None:
+    """ARGS_FORM: cmd receives mklink and both paths as distinct argv entries."""
+    assert _junction_command(tmp_path / "link", tmp_path / "target") == (
+        "cmd",
+        "/d",
+        "/c",
+        "mklink",
+        "/J",
+        str(tmp_path / "link"),
+        str(tmp_path / "target"),
+    )

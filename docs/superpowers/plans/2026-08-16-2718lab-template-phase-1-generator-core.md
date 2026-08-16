@@ -375,6 +375,7 @@ git commit -m "feat: add deterministic layered renderer"
 - Create: `blueprint/licenses/digests.json`
 - Create: `tools/template_tools/licenses.py`
 - Create: `tools/template_tools/state.py`
+- Create: `tools/template_tools/safeio.py`
 - Create: `tests/unit/test_licenses.py`
 - Create: `tests/unit/test_state.py`
 
@@ -393,7 +394,15 @@ git commit -m "feat: add deterministic layered renderer"
   "profile": "python",
   "packs": ["automation-max", "fun"],
   "license": "AGPL-3.0-only",
-  "inputs": {},
+  "inputs": {
+    "default_branch": "main",
+    "description": "",
+    "display_name": "sample-repo",
+    "github_owner": "2718labs",
+    "package_import": "sample_repo",
+    "repository_name": "sample-repo",
+    "year": 2026
+  },
   "files": [],
   "tree_sha256": "64-hex"
 }
@@ -408,6 +417,14 @@ uv run pytest tests/unit/test_licenses.py tests/unit/test_state.py -q
 Expected: import failures for the two missing modules.
 
 - [ ] Implement license verification and state serialization with sorted keys, two-space indentation, UTF-8, LF, and one final newline. The state file list must contain path, mode, and SHA-256 but no local absolute source path or timestamp.
+
+- [ ] Treat the `inputs` object as an extension map over the normalized request baseline. Always record `repository_name`, `package_import`, `display_name`, `description`, `github_owner`, `default_branch`, and `year`; reject custom values for those reserved keys. Parsing must reconstruct `GenerationRequest` and reject any non-canonical profile, pack, SPDX identifier, or baseline value.
+
+- [ ] Use one ancestor-fenced regular-file reader for manifest, action-lock, catalog, license, state-provenance, and render-source bytes. It snapshots the complete lexical ancestor chain before and after an fd-bound read and returns no bytes on observable drift. Record the portable stdlib boundary honestly: a hostile ancestor swap and restore completed wholly between the two snapshots cannot be excluded without platform-specific directory-handle traversal.
+
+- [ ] Verify generated output with two complete tree snapshots. Compare directory identities and entry sets plus every leaf identity, mode, and byte payload; reject unrecorded empty directories, require the POSIX state-file mode to be `0644`, and allow `.2718lab` only as the state parent unless ordinary recorded files require other directories.
+
+- [ ] Validate every `PlannedFile` through the same renderer boundary before state construction or materialization: an exact `Path` source lexically inside the repository, a canonical non-empty ASCII layer id, an exact boolean binary flag, canonical mode and digest, and a safe normalized output path. Empty attachment batches are invalid.
 
 - [ ] Run GREEN:
 

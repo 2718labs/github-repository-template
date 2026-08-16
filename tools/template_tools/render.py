@@ -22,8 +22,10 @@ from template_tools.paths import (
     iter_regular_files,
     normalize_output_path,
 )
+from template_tools.safeio import SafeReadError, read_regular_file
 
 TOKEN_PATTERN = re.compile(rb"__2718LAB_[A-Z0-9_]+__")
+_LAYER_ID = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 
 
 @dataclass(frozen=True)
@@ -233,43 +235,12 @@ def _render_path(relative: str, tokens: Mapping[bytes, bytes]) -> PurePosixPath:
         raise _invalid("rendered output path is invalid") from error
 
 
-def _is_link_or_reparse(metadata: os.stat_result) -> bool:
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-    file_attributes = getattr(metadata, "st_file_attributes", 0) or 0
-    return stat.S_ISLNK(metadata.st_mode) or bool(file_attributes & reparse_flag)
-
-
-def _source_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (
-        metadata.st_dev,
-        metadata.st_ino,
-        metadata.st_size,
-        metadata.st_mtime_ns,
-        metadata.st_mode,
-    )
-
-
-def _read_source(source: Path) -> tuple[bytes, int]:
+def _read_source(root: Path, source: Path) -> tuple[bytes, int]:
     try:
-        before = source.lstat()
-        if _is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
-            raise _invalid("source is not a regular non-link file")
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(source, flags), "rb") as stream:
-            opened = os.fstat(stream.fileno())
-            if _is_link_or_reparse(opened) or not stat.S_ISREG(opened.st_mode):
-                raise _invalid("opened source is not a regular non-link file")
-            if _source_identity(before) != _source_identity(opened):
-                raise _invalid("source identity changed before open")
-            raw = stream.read()
-            after = os.fstat(stream.fileno())
-            if _is_link_or_reparse(after) or not stat.S_ISREG(after.st_mode):
-                raise _invalid("source changed type during read")
-            if _source_identity(opened) != _source_identity(after):
-                raise _invalid("source identity changed during read")
-    except OSError as error:
-        raise _invalid("source file cannot be read") from error
-    return raw, stat.S_IMODE(opened.st_mode)
+        result = read_regular_file(root, source, label="source")
+    except SafeReadError as error:
+        raise _invalid(str(error)) from None
+    return result.data, stat.S_IMODE(result.metadata.st_mode)
 
 
 def _render_content(
@@ -381,7 +352,7 @@ def plan_render(
                     raise _invalid(f"duplicate output in layer {layer_name}: {output}")
                 if output not in overrides.get(layer_name, frozenset()):
                     raise _invalid(f"undeclared collision in layer {layer_name}: {output}")
-            raw, source_mode = _read_source(source)
+            raw, source_mode = _read_source(root, source)
             binary, rendered = _render_content(raw, output_path, tokens)
             mode = 0o755 if source_mode & 0o111 else 0o644
             digest = hashlib.sha256(rendered).hexdigest()
@@ -397,12 +368,14 @@ def plan_render(
             casefold_paths[casefold] = output
 
     files = tuple(planned[path] for path in sorted(planned))
-    return RenderPlan(
+    plan = RenderPlan(
         files=files,
         tree_sha256=_tree_sha256(files),
         repository_root=root,
         request=request,
     )
+    validate_render_plan(plan)
+    return plan
 
 
 def attach_planned_files(
@@ -416,17 +389,36 @@ def attach_planned_files(
         not isinstance(item, PlannedFile) for item in cast(tuple[object, ...], raw_additions)
     ):
         raise _invalid("additions must be a tuple of planned files")
-    existing = _validate_ordinary_files(plan.files, plan.tree_sha256)
+    if not raw_additions:
+        raise _invalid("additions must not be empty")
+    existing = validate_render_plan(plan)
     validated_additions = cast(tuple[PlannedFile, ...], raw_additions)
     files = tuple(
         sorted((*existing, *validated_additions), key=lambda item: item.output_path.as_posix())
     )
     tree_sha256 = _tree_sha256(files)
-    _validate_ordinary_files(files, tree_sha256)
-    return replace(plan, files=files, tree_sha256=tree_sha256)
+    combined = replace(plan, files=files, tree_sha256=tree_sha256)
+    validate_render_plan(combined)
+    return combined
 
 
-def _validate_ordinary_files(files: object, tree_sha256: object) -> tuple[PlannedFile, ...]:
+def _lexically_within(root: Path, candidate: Path) -> bool:
+    if not root.is_absolute() or not candidate.is_absolute():
+        return False
+    if any(part in {".", ".."} for part in (*root.parts, *candidate.parts)):
+        return False
+    try:
+        common = os.path.commonpath((str(root), str(candidate)))
+    except ValueError:
+        return False
+    return os.path.normcase(os.path.normpath(common)) == os.path.normcase(
+        os.path.normpath(str(root))
+    )
+
+
+def _validate_ordinary_files(
+    files: object, tree_sha256: object, repository_root: Path
+) -> tuple[PlannedFile, ...]:
     if not isinstance(files, tuple):
         raise _invalid("plan files must be a tuple")
     planned_files: list[PlannedFile] = []
@@ -437,6 +429,21 @@ def _validate_ordinary_files(files: object, tree_sha256: object) -> tuple[Planne
         if not isinstance(raw_item, PlannedFile):
             raise _invalid("plan contains a non-planned file")
         item = raw_item
+        raw_source_path = _runtime_value(item.source_path)
+        if type(raw_source_path) is not type(Path()):
+            raise _invalid("plan contains a non-Path source")
+        source_path = raw_source_path
+        if not _lexically_within(repository_root, source_path):
+            raise _invalid("plan source is outside the repository root")
+        raw_source_layer = _runtime_value(item.source_layer)
+        if (
+            not isinstance(raw_source_layer, str)
+            or not raw_source_layer.isascii()
+            or _LAYER_ID.fullmatch(raw_source_layer) is None
+        ):
+            raise _invalid("plan source layer is not a canonical ASCII id")
+        if type(_runtime_value(item.binary)) is not bool:
+            raise _invalid("plan binary flag must be a boolean")
         raw_output_path = _runtime_value(item.output_path)
         if not isinstance(raw_output_path, PurePosixPath):
             raise _invalid("plan contains a non-path output")
@@ -482,12 +489,22 @@ def _validate_ordinary_files(files: object, tree_sha256: object) -> tuple[Planne
     return result
 
 
-def _validate_plan(plan: RenderPlan) -> None:
-    _validate_ordinary_files(plan.files, plan.tree_sha256)
-    if plan.state is None:
+def validate_render_plan(
+    plan: RenderPlan, *, require_state: bool = False
+) -> tuple[PlannedFile, ...]:
+    """Validate every runtime field consumed by planning, state, and materialization."""
+    raw_root = _runtime_value(plan.repository_root)
+    if type(raw_root) is not type(Path()) or not raw_root.is_absolute():
+        raise _invalid("plan repository root must be an absolute Path")
+    files = _validate_ordinary_files(plan.files, plan.tree_sha256, raw_root)
+    if require_state and plan.state is None:
         raise _invalid("state payload required for materialization")
-    if hashlib.sha256(plan.state.rendered_bytes).hexdigest() != plan.state.sha256:
+    if plan.state is not None and (
+        type(_runtime_value(plan.state.rendered_bytes)) is not bytes
+        or hashlib.sha256(plan.state.rendered_bytes).hexdigest() != plan.state.sha256
+    ):
         raise _invalid("state payload hash mismatch")
+    return files
 
 
 def _remove_staging(staging: Path, parent: Path, prefix: str) -> None:
@@ -508,8 +525,7 @@ def materialize(plan: RenderPlan, target: Path) -> None:
             safe_target.rmdir()
         except OSError as error:
             raise _invalid("empty target could not be removed") from error
-    _validate_plan(plan)
-
+    validate_render_plan(plan, require_state=True)
     prefix = f".{safe_target.name}.2718lab-"
     staging = Path(tempfile.mkdtemp(prefix=prefix, dir=safe_target.parent))
     published = False

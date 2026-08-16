@@ -8,10 +8,11 @@ import math
 import os
 import stat
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
 from typing import cast
 
 import pytest
@@ -186,12 +187,15 @@ def _replace_plan_files(plan: RenderPlan, files: tuple[PlannedFile, ...]) -> Ren
     return replace(plan, files=files, tree_sha256=tree)
 
 
+def _junction_command(alias: Path, target: Path) -> tuple[str, ...]:
+    return ("cmd", "/d", "/c", "mklink", "/J", str(alias), str(target))
+
+
 def _create_directory_alias(alias: Path, target: Path) -> None:
     if os.name == "nt":
-        command = f'mklink /J "{alias}" "{target}"'
         try:
             result = subprocess.run(
-                ("cmd", "/d", "/c", command), check=False, capture_output=True, text=True
+                _junction_command(alias, target), check=False, capture_output=True, text=True
             )
         except OSError as error:
             pytest.skip(f"junction creation unavailable: {error.__class__.__name__}")
@@ -217,7 +221,15 @@ def test_build_state_has_exact_shape_and_canonical_json(tmp_path: Path) -> None:
         "profile": request.profile,
         "packs": [],
         "license": request.license,
-        "inputs": {},
+        "inputs": {
+            "repository_name": request.repository_name,
+            "package_import": request.package_import,
+            "display_name": request.display_name,
+            "description": request.description,
+            "github_owner": request.github_owner,
+            "default_branch": request.default_branch,
+            "year": request.year,
+        },
         "files": [
             {"mode": item.mode, "path": item.output_path.as_posix(), "sha256": item.sha256}
             for item in plan.files
@@ -697,3 +709,278 @@ def test_verify_generated_state_errors_do_not_leak_absolute_target(tmp_path: Pat
         verify_generated_state(target)
 
     assert str(tmp_path) not in str(error.value)
+
+
+@pytest.mark.parametrize("mutation", ("added", "deleted"))
+def test_verify_generated_state_rejects_entryset_mutation_after_scandir_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    """ENTRYSET_MUTATION: a post-snapshot add/delete must not be invisible."""
+    plan, manifest, request, state = _build(tmp_path / "source")
+    target = tmp_path / "generated"
+    materialize(_attach(plan, manifest, request, state), target)
+    watched = target / ".2718lab"
+    real_scandir = os.scandir
+    mutated = False
+
+    class _MutatingScandir:
+        def __init__(
+            self, iterator: AbstractContextManager[Iterator[os.DirEntry[str]]]
+        ) -> None:
+            self._iterator = iterator
+
+        def __enter__(self) -> Iterator[os.DirEntry[str]]:
+            return self._iterator.__enter__()
+
+        def __exit__(
+            self,
+            exception_type: type[BaseException] | None,
+            exception: BaseException | None,
+            traceback: TracebackType | None,
+        ) -> bool | None:
+            nonlocal mutated
+            result = self._iterator.__exit__(exception_type, exception, traceback)
+            if not mutated:
+                if mutation == "added":
+                    (target / "late-entry.txt").write_text("late\n", encoding="utf-8")
+                else:
+                    (target / "a.txt").unlink()
+                mutated = True
+            return result
+
+    def mutating_scandir(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]):
+        decoded = Path(os.fsdecode(path))
+        iterator = real_scandir(decoded)
+        if decoded == watched and not mutated:
+            return _MutatingScandir(iterator)
+        return iterator
+
+    monkeypatch.setattr(os, "scandir", mutating_scandir)
+
+    with pytest.raises(StateError):
+        verify_generated_state(target)
+
+
+@pytest.mark.parametrize("changed_leaf", ("ordinary", "state"))
+def test_verify_generated_state_rejects_leaf_rewrite_after_successful_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_leaf: str
+) -> None:
+    """ORDINARY_LEAF/STATE_LEAF: verification must re-read every leaf."""
+    plan, manifest, request, state = _build(tmp_path / "source")
+    target = tmp_path / "generated"
+    materialize(_attach(plan, manifest, request, state), target)
+    watched = (
+        target / "a.txt"
+        if changed_leaf == "ordinary"
+        else target / ".2718lab" / "template-state.json"
+    )
+    real_read_regular = state_module._read_regular  # pyright: ignore[reportPrivateUsage]
+    mutated = False
+
+    def read_then_rewrite(path: Path, label: str) -> tuple[bytes, os.stat_result]:
+        nonlocal mutated
+        result = real_read_regular(path, label)
+        if path == watched and not mutated:
+            path.write_bytes(path.read_bytes() + b"post-read mutation\n")
+            mutated = True
+        return result
+
+    monkeypatch.setattr(state_module, "_read_regular", read_then_rewrite)
+
+    with pytest.raises(StateError):
+        state_module.verify_generated_state(target)
+
+
+def test_verify_generated_state_rejects_unrecorded_empty_directory(tmp_path: Path) -> None:
+    plan, manifest, request, state = _build(tmp_path / "source")
+    target = tmp_path / "generated"
+    materialize(_attach(plan, manifest, request, state), target)
+    (target / "unrecorded-empty").mkdir()
+
+    with pytest.raises(StateError, match="directory"):
+        verify_generated_state(target)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX state mode is unavailable on Windows")
+def test_verify_generated_state_requires_state_file_mode_0644_on_posix(tmp_path: Path) -> None:
+    plan, manifest, request, state = _build(tmp_path / "source")
+    target = tmp_path / "generated"
+    materialize(_attach(plan, manifest, request, state), target)
+    (target / ".2718lab" / "template-state.json").chmod(0o755)
+
+    with pytest.raises(StateError, match="state file mode"):
+        verify_generated_state(target)
+
+
+def test_build_state_rejects_action_lock_ancestor_swap_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ANCESTOR_SWAP_ACTION_LOCK: an out-of-root read must never bind provenance."""
+    plan, manifest, request = _plan(tmp_path / "repo")
+    action_lock = manifest.action_lock
+    original_parent = action_lock.parent
+    parked_parent = original_parent.with_name("governance-parked")
+    outside_parent = tmp_path / "outside-governance"
+    outside_parent.mkdir()
+    outside_payload = b'{"schema_version":1,"actions":{"outside":true}}\n'
+    (outside_parent / action_lock.name).write_bytes(outside_payload)
+    forged_manifest = replace(
+        manifest, action_lock_sha256=hashlib.sha256(outside_payload).hexdigest()
+    )
+    original_leaf_metadata = action_lock.lstat()
+    real_open = os.open
+    real_fstat = os.fstat
+    real_lstat = Path.lstat
+    swapped_descriptor: int | None = None
+    swapped = False
+
+    def swapping_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal swapped_descriptor, swapped
+        candidate = Path(os.fsdecode(path))
+        if candidate == action_lock and not swapped:
+            original_parent.rename(parked_parent)
+            _create_directory_alias(original_parent, outside_parent)
+            swapped = True
+            swapped_descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+            return swapped_descriptor
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    def stable_leaf_fstat(file_descriptor: int) -> os.stat_result:
+        if file_descriptor == swapped_descriptor:
+            return original_leaf_metadata
+        return real_fstat(file_descriptor)
+
+    def stable_leaf_lstat(path: Path) -> os.stat_result:
+        if swapped and path == action_lock:
+            return original_leaf_metadata
+        return real_lstat(path)
+
+    monkeypatch.setattr(os, "open", swapping_open)
+    monkeypatch.setattr(os, "fstat", stable_leaf_fstat)
+    monkeypatch.setattr(Path, "lstat", stable_leaf_lstat)
+
+    try:
+        with pytest.raises(StateError, match="ancestor"):
+            build_state(
+                plan,
+                forged_manifest,
+                request,
+                template_source_commit=SOURCE_COMMIT,
+            )
+    finally:
+        if swapped:
+            try:
+                original_parent.unlink()
+            except OSError:
+                original_parent.rmdir()
+            parked_parent.rename(original_parent)
+
+
+def test_build_state_merges_baseline_with_nonreserved_custom_inputs(tmp_path: Path) -> None:
+    _, _, request, state = _build(tmp_path / "repo", inputs={"variant": "quality"})
+    inputs = cast(dict[str, object], _payload(state)["inputs"])
+
+    assert set(inputs) == {*DEFAULT_INPUT_KEYS, "variant"}
+    assert inputs["repository_name"] == request.repository_name
+    assert inputs["variant"] == "quality"
+
+
+@pytest.mark.parametrize("reserved", sorted(DEFAULT_INPUT_KEYS))
+def test_build_state_rejects_custom_input_that_contradicts_request_baseline(
+    tmp_path: Path, reserved: str
+) -> None:
+    plan, manifest, request = _plan(tmp_path / "repo")
+
+    with pytest.raises(StateError, match="reserved"):
+        build_state(
+            plan,
+            manifest,
+            request,
+            template_source_commit=SOURCE_COMMIT,
+            inputs={reserved: "contradictory"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("profile", " Python "),
+        ("license", "mit"),
+        ("packs", ["Fun", "fun"]),
+        ("input.github_owner", " 2718Labs "),
+        ("input.year.missing", None),
+    ),
+)
+def test_parse_state_rejects_nonnormal_or_incomplete_generation_request(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    _, _, _, state = _build(tmp_path / "repo")
+    payload = _payload(state)
+    if field.startswith("input."):
+        inputs = cast(dict[str, object], payload["inputs"])
+        key = field.split(".")[1]
+        if field.endswith(".missing"):
+            del inputs[key]
+        else:
+            inputs[key] = value
+    else:
+        payload[field] = value
+
+    with pytest.raises(StateError, match=r"request|inputs|packs|license|profile"):
+        parse_state(_planned_state(payload).rendered_bytes)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "replacement"),
+    (
+        ("source-path-type", "not-a-path"),
+        ("source-path-outside", None),
+        ("source-layer-empty", ""),
+        ("source-layer-noncanonical", " Python "),
+        ("binary-not-bool", 1),
+    ),
+)
+def test_build_state_rejects_forged_planned_file_metadata(
+    tmp_path: Path, mutation: str, replacement: object
+) -> None:
+    plan, manifest, request = _plan(tmp_path / "repo")
+    index = next(
+        index for index, item in enumerate(plan.files) if item.output_path.as_posix() == "a.txt"
+    )
+    original = plan.files[index]
+    if mutation == "source-path-type":
+        forged = replace(original, source_path=cast(Path, replacement))
+    elif mutation == "source-path-outside":
+        forged = replace(original, source_path=tmp_path / "outside.txt")
+    elif mutation.startswith("source-layer"):
+        forged = replace(original, source_layer=cast(str, replacement))
+    else:
+        forged = replace(original, binary=cast(bool, replacement))
+    files = (*plan.files[:index], forged, *plan.files[index + 1 :])
+    forged_plan = _replace_plan_files(plan, files)
+
+    with pytest.raises(StateError, match="plan"):
+        build_state(
+            forged_plan,
+            manifest,
+            request,
+            template_source_commit=SOURCE_COMMIT,
+        )
+
+
+def test_state_junction_helper_uses_separate_cmd_argv(tmp_path: Path) -> None:
+    assert _junction_command(tmp_path / "link", tmp_path / "target") == (
+        "cmd",
+        "/d",
+        "/c",
+        "mklink",
+        "/J",
+        str(tmp_path / "link"),
+        str(tmp_path / "target"),
+    )
