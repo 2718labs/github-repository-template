@@ -2,26 +2,36 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+import template_tools.cli as cli_module
+import template_tools.paths as paths_module
 from template_tools.cli import generator_main
+from template_tools.models import GenerationRequest, TemplateManifest
+from template_tools.render import RenderPlan
 
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "tools" / "init.py"
 PYTHON = sys.executable
 
 
-def _environment() -> dict[str, str]:
+def _environment(overrides: dict[str, str] | None = None) -> dict[str, str]:
     environment = dict(os.environ)
     environment.update({"PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+    if overrides is not None:
+        environment.update(overrides)
     return environment
 
 
@@ -30,11 +40,12 @@ def _run(
     arguments: list[str],
     *,
     cwd: Path = ROOT,
+    environment_overrides: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [PYTHON, str(entry_point), *arguments],
         cwd=cwd,
-        env=_environment(),
+        env=_environment(environment_overrides),
         check=False,
         capture_output=True,
         text=True,
@@ -47,6 +58,32 @@ def _run_raw(entry_point: Path, arguments: list[str]) -> subprocess.CompletedPro
         [PYTHON, str(entry_point), *arguments],
         cwd=ROOT,
         env=_environment(),
+        check=False,
+        capture_output=True,
+        text=False,
+        shell=False,
+    )
+
+
+def _run_generator_public_subprocess(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+    encoded = base64.b64encode(json.dumps(arguments, ensure_ascii=True).encode("ascii")).decode(
+        "ascii"
+    )
+    source = (
+        "import base64,json; "
+        "from template_tools.cli import generator_main; "
+        f"arguments=json.loads(base64.b64decode('{encoded}')); "
+        "raise SystemExit(generator_main(arguments))"
+    )
+    environment = _environment()
+    current_pythonpath = environment.get("PYTHONPATH", "")
+    environment["PYTHONPATH"] = str(ROOT / "tools") + (
+        os.pathsep + current_pythonpath if current_pythonpath else ""
+    )
+    return subprocess.run(
+        [PYTHON, "-c", source],
+        cwd=ROOT,
+        env=environment,
         check=False,
         capture_output=True,
         text=False,
@@ -83,9 +120,7 @@ def _json_result(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
     return value
 
 
-def _assert_json_error(
-    result: subprocess.CompletedProcess[str], *, code: int, error: str
-) -> None:
+def _assert_json_error(result: subprocess.CompletedProcess[str], *, code: int, error: str) -> None:
     assert result.returncode == code
     assert _json_result(result) == {"code": code, "error": error, "status": "error"}
     assert "Traceback" not in result.stderr
@@ -99,8 +134,13 @@ def _tree_snapshot(root: Path) -> dict[str, str]:
     }
 
 
-def _copy_cli_repository(tmp_path: Path, *, manifest_bytes: bytes | None = None) -> Path:
-    repository = tmp_path / "copied repository"
+def _copy_cli_repository(
+    tmp_path: Path,
+    *,
+    manifest_bytes: bytes | None = None,
+    name: str = "copied repository",
+) -> Path:
+    repository = tmp_path / name
     shutil.copytree(
         ROOT / "tools",
         repository / "tools",
@@ -109,11 +149,58 @@ def _copy_cli_repository(tmp_path: Path, *, manifest_bytes: bytes | None = None)
     shutil.copytree(ROOT / "blueprint", repository / "blueprint")
     shutil.copytree(ROOT / "governance", repository / "governance")
     (repository / "template.yaml").write_bytes(
-        ROOT.joinpath("template.yaml").read_bytes()
-        if manifest_bytes is None
-        else manifest_bytes
+        ROOT.joinpath("template.yaml").read_bytes() if manifest_bytes is None else manifest_bytes
     )
+    shutil.copy2(ROOT / ".gitignore", repository / ".gitignore")
     return repository
+
+
+def _git_environment() -> dict[str, str]:
+    environment = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")
+    }
+    environment.update({"LC_ALL": "C", "LANG": "C", "LANGUAGE": "C"})
+    return environment
+
+
+def _git(repository: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        [
+            "git",
+            "-c",
+            f"safe.directory={repository}",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            "-C",
+            str(repository),
+            *arguments,
+        ],
+        env=_git_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+        shell=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result
+
+
+def _committed_cli_repository(tmp_path: Path, *, name: str) -> Path:
+    repository = _copy_cli_repository(tmp_path, name=name)
+    ignore_path = repository / ".gitignore"
+    ignore_path.write_bytes(ignore_path.read_bytes() + b"\n*.authority-ignored\n")
+    _git(repository, "init")
+    _git(repository, "config", "user.email", "fixture@example.invalid")
+    _git(repository, "config", "user.name", "Fixture")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", f"fixture {name}")
+    return repository
+
+
+def _head(repository: Path) -> str:
+    return _git(repository, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
 
 
 def test_generator_entry_point_is_importable() -> None:
@@ -194,9 +281,12 @@ def test_json_success_and_failure_use_one_physical_lf_byte(tmp_path: Path) -> No
     for result, expected_code in ((success, 0), (failure, 2)):
         assert result.returncode == expected_code
         payload = json.loads(result.stdout)
-        expected = json.dumps(
-            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8") + b"\n"
+        expected = (
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+            + b"\n"
+        )
         assert result.stdout == expected
         assert not result.stdout.endswith(b"\r\n")
 
@@ -213,23 +303,96 @@ def test_normalization_error_is_usage_error_and_does_not_create_target(tmp_path:
     assert not target.exists()
 
 
+def _arguments_with_surrogate(target: Path, field: str) -> list[str]:
+    arguments = _arguments(target)
+    if field == "name":
+        arguments[arguments.index("--name") + 1] = "\ud800"
+    elif field == "target":
+        arguments[arguments.index("--target") + 1] = "\ud800"
+    else:
+        option = "--description" if field == "description" else "--owner"
+        arguments.extend((option, "\ud800"))
+    return [*arguments, "--json"]
+
+
+@pytest.mark.parametrize("field", ("name", "description", "owner", "target"))
+def test_generator_public_entry_rejects_non_utf8_argv_as_usage(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], field: str
+) -> None:
+    target = tmp_path / "surrogate input target"
+
+    with pytest.raises(SystemExit) as exit_error:
+        generator_main(_arguments_with_surrogate(target, field))
+
+    assert exit_error.value.code == 2
+    stdout, stderr = capfd.readouterr()
+    payload = json.loads(stdout)
+    assert payload == {"code": 2, "error": "CLI_USAGE", "status": "error"}
+    assert (
+        stdout
+        == json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+    )
+    assert "Traceback" not in stderr
+    assert str(target) not in stdout
+    assert str(target) not in stderr
+    assert not target.exists()
+
+
+def test_generator_utf8_argv_boundary_precedes_manifest_loading(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def unexpected_manifest_load(path: Path) -> TemplateManifest:
+        raise AssertionError(f"manifest loader must not receive invalid argv: {path.name}")
+
+    monkeypatch.setattr(cli_module, "load_manifest", unexpected_manifest_load)
+
+    with pytest.raises(SystemExit) as exit_error:
+        generator_main(["--name", "\ud800", "--json"])
+
+    assert exit_error.value.code == 2
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 2, "error": "CLI_USAGE", "status": "error"}
+    assert "Traceback" not in stderr
+
+
+@pytest.mark.parametrize("field", ("description", "target"))
+def test_generator_subprocess_rejects_constructed_non_utf8_argv_without_traceback(
+    tmp_path: Path, field: str
+) -> None:
+    target = tmp_path / "subprocess surrogate target"
+
+    result = _run_generator_public_subprocess(_arguments_with_surrogate(target, field))
+
+    assert result.returncode == 2
+    payload = json.loads(result.stdout)
+    assert payload == {"code": 2, "error": "CLI_USAGE", "status": "error"}
+    expected = (
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        + b"\n"
+    )
+    assert result.stdout == expected
+    diagnostic = result.stderr.decode("utf-8")
+    assert "Traceback" not in diagnostic
+    assert str(target) not in diagnostic
+    assert not target.exists()
+
+
 @pytest.mark.parametrize(
     ("extra", "expected"),
     (
         ([], ["automation-max", "fun"]),
-        (
-            ["--pack", "fun", "--pack", "automation-max", "--pack", "fun"],
-            ["automation-max", "fun"],
-        ),
+        (["--pack", "fun"], ["automation-max", "fun"]),
         (["--no-default-packs"], []),
-        (["--no-default-packs", "--pack", "fun", "--pack", "fun"], ["fun"]),
+        (["--no-default-packs", "--pack", "fun"], ["fun"]),
         (
             ["--no-default-packs", "--pack", "fun", "--pack", "automation-max"],
             ["automation-max", "fun"],
         ),
     ),
 )
-def test_pack_selection_is_deduplicated_in_manifest_order(
+def test_pack_selection_is_canonicalized_in_manifest_order(
     tmp_path: Path, extra: list[str], expected: list[str]
 ) -> None:
     target = tmp_path / "target with spaces"
@@ -240,6 +403,26 @@ def test_pack_selection_is_deduplicated_in_manifest_order(
     payload = _json_result(result)
     assert payload["packs"] == expected
     assert payload["status"] == "planned"
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "explicit",
+    (
+        ["--pack", "fun", "--pack", "fun"],
+        ["--pack", "fun", "--pack", "FUN"],
+    ),
+)
+def test_explicit_pack_duplicates_are_usage_errors_before_union(
+    tmp_path: Path, explicit: list[str]
+) -> None:
+    target = tmp_path / "duplicate pack target"
+
+    result = _run(INIT, [*_arguments(target), *explicit, "--dry-run"])
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "duplicate explicit pack" in result.stderr
     assert not target.exists()
 
 
@@ -283,9 +466,10 @@ def test_license_selection_and_astrbot_derivative_policy(
     if license_name == "MIT":
         assert b"2026 example-org" in target.joinpath("LICENSE").read_bytes()
     else:
-        assert target.joinpath("LICENSE").read_bytes() == ROOT.joinpath(
-            "blueprint", "licenses", "AGPL-3.0-only.txt"
-        ).read_bytes()
+        assert (
+            target.joinpath("LICENSE").read_bytes()
+            == ROOT.joinpath("blueprint", "licenses", "AGPL-3.0-only.txt").read_bytes()
+        )
 
 
 def test_dry_run_and_write_have_identical_plan_fields_and_no_absolute_paths(
@@ -371,6 +555,63 @@ def test_duplicate_initialization_exits_thirteen_without_mutation(tmp_path: Path
     assert "STATE_INVALID" in duplicate.stderr
     assert str(target) not in duplicate.stdout
     assert str(target) not in duplicate.stderr
+    assert _tree_snapshot(target) == before
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ("missing", "malformed", "noncanonical", "tree-digest"),
+)
+def test_invalid_or_missing_canonical_state_falls_back_to_path_unsafe_without_mutation(
+    tmp_path: Path, mutation: str
+) -> None:
+    target = tmp_path / "generated"
+    arguments = [*_arguments(target), "--json"]
+    generated = _run(INIT, arguments)
+    assert generated.returncode == 0, generated.stderr
+    state_path = target / ".2718lab" / "template-state.json"
+    if mutation == "missing":
+        state_path.unlink()
+    elif mutation == "malformed":
+        state_path.write_bytes(b"{\n")
+    elif mutation == "noncanonical":
+        state_path.write_bytes(state_path.read_bytes() + b" ")
+    else:
+        state = json.loads(state_path.read_bytes())
+        state["tree_sha256"] = "0" * 64
+        state_path.write_bytes(
+            (json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        )
+    before = _tree_snapshot(target)
+
+    duplicate = _run(INIT, arguments)
+
+    _assert_json_error(duplicate, code=11, error="PATH_UNSAFE")
+    assert str(target) not in duplicate.stdout
+    assert str(target) not in duplicate.stderr
+    assert _tree_snapshot(target) == before
+
+
+def test_linked_canonical_state_falls_back_to_path_unsafe_when_available(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "generated"
+    arguments = [*_arguments(target), "--json"]
+    generated = _run(INIT, arguments)
+    assert generated.returncode == 0, generated.stderr
+    state_path = target / ".2718lab" / "template-state.json"
+    external = tmp_path / "external-state.json"
+    external.write_bytes(state_path.read_bytes())
+    state_path.unlink()
+    try:
+        os.symlink(external, state_path, target_is_directory=False)
+    except OSError as error:
+        pytest.skip(f"symlink creation unavailable: {error.__class__.__name__}")
+    before = _tree_snapshot(target)
+
+    duplicate = _run(INIT, arguments)
+
+    _assert_json_error(duplicate, code=11, error="PATH_UNSAFE")
     assert _tree_snapshot(target) == before
 
 
@@ -463,4 +704,240 @@ def test_missing_git_repository_exits_thirteen_before_publish(tmp_path: Path) ->
     assert "STATE_INVALID" in result.stderr
     assert str(target) not in result.stdout
     assert str(target) not in result.stderr
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("mutation", ("dirty", "staged", "untracked", "ignored"))
+def test_template_authority_must_match_head_before_planning(tmp_path: Path, mutation: str) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"authority {mutation}")
+    source = repository / "blueprint" / "core" / "README.md"
+    if mutation == "dirty":
+        source.write_bytes(source.read_bytes() + b"\ndirty authority\n")
+    elif mutation == "staged":
+        original = source.read_bytes()
+        source.write_bytes(original + b"\nstaged authority\n")
+        _git(repository, "add", "blueprint/core/README.md")
+        source.write_bytes(original)
+    elif mutation == "untracked":
+        (repository / "blueprint" / "core" / "untracked-authority.txt").write_text(
+            "untracked\n", encoding="utf-8"
+        )
+    else:
+        (repository / "blueprint" / "core" / "hidden.authority-ignored").write_text(
+            "ignored\n", encoding="utf-8"
+        )
+    target = tmp_path / f"generated {mutation}"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    _assert_json_error(result, code=13, error="STATE_INVALID")
+    assert str(target) not in result.stdout
+    assert str(target) not in result.stderr
+    assert not target.exists()
+
+
+def test_template_authority_rejects_source_link_before_planning_when_available(
+    tmp_path: Path,
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name="authority link")
+    external = tmp_path / "external-authority.txt"
+    external.write_text("external\n", encoding="utf-8")
+    source_link = repository / "blueprint" / "core" / "linked-authority.txt"
+    try:
+        os.symlink(external, source_link, target_is_directory=False)
+    except OSError as error:
+        pytest.skip(f"symlink creation unavailable: {error.__class__.__name__}")
+    target = tmp_path / "generated from linked authority"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    _assert_json_error(result, code=13, error="STATE_INVALID")
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("injected_kind", ("symlink", "reparse", "special"))
+def test_template_authority_rejects_injected_nested_unsafe_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    injected_kind: str,
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"metadata {injected_kind}")
+    nested_source = repository / "blueprint" / "core" / "README.md"
+    original_scandir = os.scandir
+
+    class _InjectedEntry:
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self._entry = entry
+
+        @property
+        def name(self) -> str:
+            return self._entry.name
+
+        def stat(self, *, follow_symlinks: bool = True) -> Any:
+            metadata = self._entry.stat(follow_symlinks=follow_symlinks)
+            if Path(os.path.abspath(self._entry.path)) != Path(os.path.abspath(nested_source)):
+                return metadata
+            if injected_kind == "symlink":
+                mode = stat.S_IFLNK | 0o777
+                attributes = 0
+            elif injected_kind == "reparse":
+                mode = metadata.st_mode
+                attributes = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+            else:
+                mode = stat.S_IFIFO | 0o600
+                attributes = 0
+            return SimpleNamespace(st_mode=mode, st_file_attributes=attributes)
+
+    class _InjectedScandir:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self._entries: Iterator[os.DirEntry[str]] | None = None
+
+        def __enter__(self) -> _InjectedScandir:
+            self._entries = iter(self._inner.__enter__())
+            return self
+
+        def __exit__(self, *arguments: object) -> object:
+            return self._inner.__exit__(*arguments)
+
+        def __iter__(self) -> Iterator[_InjectedEntry]:
+            if self._entries is None:
+                raise RuntimeError("scandir context was not entered")
+            return (_InjectedEntry(entry) for entry in self._entries)
+
+    def injected_scandir(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> Any:
+        return _InjectedScandir(original_scandir(path))
+
+    monkeypatch.setattr(paths_module.os, "scandir", injected_scandir)
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    target = tmp_path / f"generated from {injected_kind} metadata"
+
+    code = generator_main([*_arguments(target), "--json"])
+
+    assert code == 13
+    assert not target.exists()
+
+
+def test_template_repository_must_have_its_own_git_metadata(tmp_path: Path) -> None:
+    outer = tmp_path / "outer repository"
+    outer.mkdir()
+    repository = _copy_cli_repository(outer, name="nested template authority")
+    _git(outer, "init")
+    _git(outer, "config", "user.email", "fixture@example.invalid")
+    _git(outer, "config", "user.name", "Fixture")
+    _git(outer, "add", ".")
+    _git(outer, "commit", "-m", "outer fixture")
+    target = tmp_path / "generated outside outer repository"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    _assert_json_error(result, code=13, error="STATE_INVALID")
+    assert not target.exists()
+
+
+def test_generator_clears_hostile_caller_git_environment(tmp_path: Path) -> None:
+    repository = _committed_cli_repository(tmp_path, name="source authority")
+    alternate = _committed_cli_repository(tmp_path, name="alternate authority")
+    expected_commit = _head(repository)
+    assert _head(alternate) != expected_commit
+    alternate_git = alternate / ".git"
+    injected = {
+        "GIT_DIR": str(alternate_git),
+        "GIT_WORK_TREE": str(alternate),
+        "GIT_OBJECT_DIRECTORY": str(alternate_git / "objects"),
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(alternate_git / "objects"),
+        "GIT_COMMON_DIR": str(alternate_git),
+        "GIT_INDEX_FILE": str(alternate_git / "index"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.bare",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "hostile-global-config"),
+        "GIT_CONFIG_SYSTEM": str(tmp_path / "hostile-system-config"),
+    }
+    target = tmp_path / "generated with hostile git environment"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+        environment_overrides=injected,
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = json.loads(target.joinpath(".2718lab", "template-state.json").read_bytes())
+    assert state["template_source_commit"] == expected_commit
+
+
+def test_authority_raw_byte_checks_do_not_invoke_git_filters_or_autocrlf(
+    tmp_path: Path,
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name="raw authority")
+    _git(repository, "config", "core.autocrlf", "true")
+    _git(repository, "config", "filter.authority.clean", "missing-authority-filter")
+    _git(repository, "config", "filter.authority.smudge", "missing-authority-filter")
+    _git(repository, "config", "filter.authority.required", "true")
+    attributes = repository / ".git" / "info" / "attributes"
+    attributes.write_text("blueprint/** filter=authority\n", encoding="utf-8")
+    target = tmp_path / "generated without filters"
+
+    result = _run(
+        repository / "tools" / "init.py",
+        [*_arguments(target), "--json"],
+        cwd=repository,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert target.joinpath(".2718lab", "template-state.json").is_file()
+
+
+@pytest.mark.parametrize("drift", ("source", "head"))
+@pytest.mark.parametrize("dry_run", (False, True), ids=("write", "dry-run"))
+def test_generator_rechecks_source_authority_after_complete_planning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    drift: str,
+    dry_run: bool,
+) -> None:
+    repository = _committed_cli_repository(tmp_path, name=f"planning {drift}")
+    target = tmp_path / f"generated after {drift} drift"
+    original_plan_render = cli_module.plan_render
+
+    def drifting_plan_render(
+        manifest: TemplateManifest, request: GenerationRequest, repo_root: Path
+    ) -> RenderPlan:
+        plan = original_plan_render(manifest, request, repo_root)
+        if drift == "source":
+            source = repository / "blueprint" / "core" / "README.md"
+            source.write_bytes(source.read_bytes() + b"\nplanning drift\n")
+        else:
+            _git(repository, "commit", "--allow-empty", "-m", "planning drift")
+        return plan
+
+    monkeypatch.setattr(cli_module, "_repository_root", lambda: repository)
+    monkeypatch.setattr(cli_module, "plan_render", drifting_plan_render)
+
+    arguments = [*_arguments(target), "--json"]
+    if dry_run:
+        arguments.append("--dry-run")
+    code = generator_main(arguments)
+
+    assert code == 13
+    stdout, stderr = capfd.readouterr()
+    assert json.loads(stdout) == {"code": 13, "error": "STATE_INVALID", "status": "error"}
+    assert "Traceback" not in stderr
+    assert str(target) not in stdout
+    assert str(target) not in stderr
     assert not target.exists()

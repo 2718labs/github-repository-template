@@ -23,6 +23,10 @@ _GIT_BRANCH = re.compile(r"[a-z0-9][a-z0-9._/-]*\Z")
 def _required_string(value: object, label: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{label} must be valid UTF-8 text") from None
     return value
 
 

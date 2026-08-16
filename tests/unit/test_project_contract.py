@@ -19,6 +19,15 @@ def test_checked_in_production_manifest_strictly_loads_with_declared_defaults() 
     assert manifest.default_license == "AGPL-3.0-only"
 
 
+def test_cli_modules_share_one_canonical_json_writer() -> None:
+    helper = ROOT / "tools" / "template_tools" / "jsonio.py"
+    assert helper.is_file()
+    for relative in ("tools/template_tools/cli.py", "tools/template_tools/verification.py"):
+        source = (ROOT / relative).read_text(encoding="utf-8")
+        assert "from template_tools.jsonio import" in source
+        assert "def _json_line" not in source
+
+
 def test_generator_public_entry_points_exist() -> None:
     expected = (
         ROOT / "tools" / "init.py",

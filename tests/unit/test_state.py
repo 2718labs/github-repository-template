@@ -11,11 +11,13 @@ import subprocess
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import replace
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType, TracebackType
 from typing import cast
 
 import pytest
+import template_tools.errors as errors_module
 import template_tools.state as state_module
 from template_tools.errors import StateError
 from template_tools.licenses import select_license
@@ -61,6 +63,46 @@ DEFAULT_INPUT_KEYS = {
 }
 
 
+def test_generated_verification_rules_have_one_structured_source_of_truth() -> None:
+    raw_rule_type = getattr(errors_module, "VerificationRule", None)
+    assert isinstance(raw_rule_type, type)
+    assert issubclass(raw_rule_type, Enum)
+    rule_type = raw_rule_type
+    assert {str(member.value) for member in rule_type} == {
+        "GENERATED_STATE",
+        "GENERATED_PATH_SAFETY",
+        "GENERATED_FILE_SET",
+        "GENERATED_FILE_MODE",
+        "GENERATED_FILE_DIGEST",
+        "GENERATED_TREE_DIGEST",
+        "GENERATED_TOKEN_RESIDUE",
+    }
+    implementations = (
+        ROOT.joinpath("tools", "template_tools", "state.py").read_text(encoding="utf-8"),
+        ROOT.joinpath("tools", "template_tools", "verification.py").read_text(encoding="utf-8"),
+    )
+    legacy_literals = {
+        "PATH_SAFETY",
+        "FILE_SET",
+        "FILE_MODE",
+        "FILE_DIGEST",
+        "TREE_DIGEST",
+        "TOKEN_RESIDUE",
+    }
+    for source in implementations:
+        assert all(f'"{literal}"' not in source for literal in legacy_literals)
+
+
+def test_generation_request_rejects_non_utf8_free_text() -> None:
+    with pytest.raises(ValueError, match="UTF-8"):
+        GenerationRequest(
+            profile="python",
+            repository_name="sample",
+            description="\ud800",
+            year=2026,
+        )
+
+
 def _request() -> GenerationRequest:
     return GenerationRequest(
         profile="python",
@@ -94,8 +136,10 @@ def _manifest(root: Path) -> TemplateManifest:
     profiles = MappingProxyType(
         {
             "python": ProfileSpec(
-                name="python", layers=(LayerSpec(profile_layer),), extends=()
-                , contains_astrbot_derivative=False
+                name="python",
+                layers=(LayerSpec(profile_layer),),
+                extends=(),
+                contains_astrbot_derivative=False,
             )
         }
     )
@@ -108,10 +152,7 @@ def _manifest(root: Path) -> TemplateManifest:
         profiles=profiles,
         packs=MappingProxyType({}),
         licenses=MappingProxyType(
-            {
-                name: license_root / f"{name}.txt"
-                for name in ("AGPL-3.0-only", "MIT", "Apache-2.0")
-            }
+            {name: license_root / f"{name}.txt" for name in ("AGPL-3.0-only", "MIT", "Apache-2.0")}
         ),
         default_packs=(),
         default_license="AGPL-3.0-only",
@@ -422,9 +463,7 @@ def test_build_state_rejects_missing_duplicate_or_mismatched_license(
 
 
 @pytest.mark.parametrize("drift", ("manifest", "action_lock"))
-def test_build_state_rejects_loaded_provenance_file_drift(
-    tmp_path: Path, drift: str
-) -> None:
+def test_build_state_rejects_loaded_provenance_file_drift(tmp_path: Path, drift: str) -> None:
     plan, manifest, request = _plan(tmp_path / "repo")
     target = manifest.path if drift == "manifest" else manifest.action_lock
     target.write_bytes(target.read_bytes() + b"drift\n")
@@ -510,9 +549,7 @@ def test_parse_state_round_trips_all_validated_fields(tmp_path: Path) -> None:
     assert parsed.to_bytes() == state.rendered_bytes
 
 
-@pytest.mark.parametrize(
-    "reserved_relation", (".2718lab", ".2718lab/template-state.json/child")
-)
+@pytest.mark.parametrize("reserved_relation", (".2718lab", ".2718lab/template-state.json/child"))
 def test_parse_state_rejects_reserved_state_path_relations(
     tmp_path: Path, reserved_relation: str
 ) -> None:
@@ -521,9 +558,7 @@ def test_parse_state_rejects_reserved_state_path_relations(
     files = cast(list[dict[str, object]], payload["files"])
     files[0]["path"] = reserved_relation
     payload["tree_sha256"] = hashlib.sha256(
-        json.dumps(
-            files, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode()
+        json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
     with pytest.raises(StateError, match="reserved state path"):
@@ -724,9 +759,7 @@ def test_verify_generated_state_rejects_entryset_mutation_after_scandir_snapshot
     mutated = False
 
     class _MutatingScandir:
-        def __init__(
-            self, iterator: AbstractContextManager[Iterator[os.DirEntry[str]]]
-        ) -> None:
+        def __init__(self, iterator: AbstractContextManager[Iterator[os.DirEntry[str]]]) -> None:
             self._iterator = iterator
 
         def __enter__(self) -> Iterator[os.DirEntry[str]]:

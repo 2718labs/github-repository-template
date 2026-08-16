@@ -497,7 +497,7 @@ if __name__ == "__main__":
 
 ```powershell
 uv run pytest tests/integration/test_init_cli.py tests/integration/test_verify_cli.py -q
-uv run python tools/init.py --profile python --name sample-project --target "$env:CODEX_TASK_TEMP\sample-python" --dry-run --json
+uv run python tools/init.py --profile python --name sample-project --target "$env:CODEX_TASK_TEMP\sample-python" --year 2026 --dry-run --json
 ```
 
 Expected: tests pass; dry-run exits 0 and emits one JSON object with `status: "planned"` and a 64-hex `tree_sha256`.
@@ -578,8 +578,8 @@ Expected: all executed tests pass, with at most the documented Bash availability
 ```powershell
 $one = Join-Path $env:CODEX_TASK_TEMP 'determinism-one'
 $two = Join-Path $env:CODEX_TASK_TEMP 'determinism-two'
-uv run python tools/init.py --profile python --name determinism --target $one --json
-uv run python tools/init.py --profile python --name determinism --target $two --json
+uv run python tools/init.py --profile python --name determinism --target $one --year 2026 --json
+uv run python tools/init.py --profile python --name determinism --target $two --year 2026 --json
 uv run python tools/verify.py generated $one
 uv run python tools/verify.py generated $two
 ```

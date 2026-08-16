@@ -14,7 +14,13 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import cast
 
-from template_tools.errors import PathSafetyError, RenderError, StateError, VerificationError
+from template_tools.errors import (
+    PathSafetyError,
+    RenderError,
+    StateError,
+    VerificationError,
+    VerificationRule,
+)
 from template_tools.licenses import SUPPORTED_LICENSE_IDS, select_license
 from template_tools.models import GenerationRequest, TemplateManifest
 from template_tools.paths import ensure_within, normalize_output_path
@@ -526,7 +532,9 @@ def parse_state(data: bytes) -> GenerationState:
             raise _invalid("files contains a file-directory collision")
     tree_sha256 = _hex(payload["tree_sha256"], 64, "tree_sha256")
     if _tree_sha256(files) != tree_sha256:
-        raise VerificationError("TREE_DIGEST", "state tree digest does not match files")
+        raise VerificationError(
+            VerificationRule.TREE_DIGEST, "state tree digest does not match files"
+        )
     state = GenerationState(
         schema_version=schema_version,
         template_source_commit=_hex(
