@@ -11,7 +11,6 @@ if ($null -eq $python) {
 
 $previousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
-$LASTEXITCODE = $null
 try {
     & $python.Path (Join-Path $repoRoot 'tools\init.py') @Arguments
     $exitCode = $LASTEXITCODE

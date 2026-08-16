@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import stat
@@ -57,6 +58,45 @@ def _powershell_runner() -> Run:
         )
 
     return run
+
+
+def _powershell_session_runner() -> Run:
+    executable = shutil.which("pwsh")
+    if executable is None:
+        pytest.skip("pwsh is unavailable in the current environment")
+
+    def run(arguments: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
+        environment = _environment()
+        environment["PATH"] = str(PYTHON.parent) + os.pathsep + environment.get("PATH", "")
+        return _run_powershell_session(executable, arguments, cwd, environment)
+
+    return run
+
+
+def _powershell_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _run_powershell_session(
+    executable: str, arguments: list[str], cwd: Path, environment: dict[str, str]
+) -> subprocess.CompletedProcess[bytes]:
+    argument_literals = ",".join(_powershell_literal(argument) for argument in arguments)
+    argument_expression = "@(" + argument_literals + ")"
+    command = (
+        f"$wrapper = {_powershell_literal(str(POWERSHELL_WRAPPER))}; "
+        f"$arguments = {argument_expression}; "
+        "& $wrapper @arguments; exit $LASTEXITCODE"
+    )
+    encoded_command = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    return subprocess.run(
+        [executable, "-NoProfile", "-EncodedCommand", encoded_command],
+        cwd=cwd,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=False,
+        shell=False,
+    )
 
 
 def _is_executable_file(path: Path) -> bool:
@@ -234,6 +274,28 @@ def test_wrapper_preserves_unicode_name_usage_error(wrapper: Run, tmp_path: Path
     assert result.returncode == 2
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected_code"),
+    (
+        ("success", 0),
+        ("usage", 2),
+    ),
+)
+def test_powershell_call_operator_preserves_direct_cli_result(
+    arguments: str, expected_code: int, tmp_path: Path
+) -> None:
+    caller_cwd = tmp_path / "caller cwd with spaces"
+    caller_cwd.mkdir()
+    target = tmp_path / "目标 target with spaces"
+    command_arguments = (
+        _arguments(target, "--dry-run", "--json") if arguments == "success" else ["--json"]
+    )
+
+    result = _assert_equivalent(_powershell_session_runner(), command_arguments, caller_cwd)
+
+    assert result.returncode == expected_code
+
+
 def test_powershell_missing_python_returns_portable_failure(tmp_path: Path) -> None:
     executable = shutil.which("pwsh")
     if executable is None:
@@ -252,6 +314,25 @@ def test_powershell_missing_python_returns_portable_failure(tmp_path: Path) -> N
         text=False,
         shell=False,
     )
+
+    diagnostic = result.stderr.decode("utf-8", errors="replace")
+    assert result.returncode == 127
+    assert result.stdout == b""
+    assert "python" in diagnostic.casefold()
+    assert len(diagnostic) <= 256
+    assert str(ROOT) not in diagnostic
+
+
+def test_powershell_call_operator_missing_python_returns_portable_failure(tmp_path: Path) -> None:
+    executable = shutil.which("pwsh")
+    if executable is None:
+        pytest.skip("pwsh is unavailable in the current environment")
+    caller_cwd = tmp_path / "caller cwd"
+    caller_cwd.mkdir()
+    environment = _environment()
+    environment["PATH"] = str(caller_cwd)
+
+    result = _run_powershell_session(executable, [], caller_cwd, environment)
 
     diagnostic = result.stderr.decode("utf-8", errors="replace")
     assert result.returncode == 127
