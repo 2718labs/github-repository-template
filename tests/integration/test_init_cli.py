@@ -26,6 +26,7 @@ from template_tools.render import RenderPlan
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "tools" / "init.py"
 PYTHON = sys.executable
+CODEOWNER = "@2718labs/maintainers"
 
 
 def _environment(overrides: dict[str, str] | None = None) -> dict[str, str]:
@@ -98,8 +99,9 @@ def _arguments(
     profile: str = "python",
     name: str = "Sample Project",
     year: str = "2026",
+    codeowner: str | None = CODEOWNER,
 ) -> list[str]:
-    return [
+    arguments = [
         "--profile",
         profile,
         "--name",
@@ -109,6 +111,9 @@ def _arguments(
         "--year",
         year,
     ]
+    if codeowner is not None:
+        arguments.extend(("--codeowner", codeowner))
+    return arguments
 
 
 def _json_result(result: subprocess.CompletedProcess[str]) -> dict[str, object]:
@@ -327,7 +332,7 @@ def test_codeowners_token_requires_explicit_codeowner_before_publication(tmp_pat
 
     result = _run(
         repository / "tools" / "init.py",
-        [*_arguments(target), "--owner", "Unrelated-Owner", "--json"],
+        [*_arguments(target, codeowner=None), "--owner", "Unrelated-Owner", "--json"],
         cwd=repository,
     )
 

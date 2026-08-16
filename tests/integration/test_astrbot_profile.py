@@ -85,6 +85,8 @@ def _generate(
             "An example AstrBot plugin.",
             "--owner",
             "ExampleOrg",
+            "--codeowner",
+            "@2718labs/maintainers",
             "--target",
             str(target),
             "--year",

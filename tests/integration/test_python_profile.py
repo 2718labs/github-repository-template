@@ -30,6 +30,8 @@ def test_python_profile_generates_a_locked_checked_and_buildable_project(tmp_pat
             "Python Profile Fixture",
             "--description",
             "A generated Python profile fixture.",
+            "--codeowner",
+            "@2718labs/maintainers",
             "--year",
             "2026",
             "--no-default-packs",

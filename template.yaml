@@ -18,8 +18,17 @@
     "Apache-2.0": "blueprint/licenses/Apache-2.0.txt"
   },
   "defaults": {"packs": ["automation-max", "fun"], "license": "AGPL-3.0-only"},
-  "allowed_overrides": {},
-  "removals": {},
+  "allowed_overrides": {
+    "astrbot": [
+      ".github/ISSUE_TEMPLATE/bug.yml",
+      ".github/profile-ci.json",
+      "pyproject.toml"
+    ]
+  },
+  "removals": {
+    "python": ["LICENSE"],
+    "node": ["LICENSE"]
+  },
   "action_lock": "governance/actions.lock.json",
   "tokens": [
     "__2718LAB_CHECK_COMMAND__",

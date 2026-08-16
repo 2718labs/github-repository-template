@@ -154,6 +154,8 @@ def test_node_profile_renders_a_locked_esm_library(tmp_path: Path) -> None:
             "node",
             "--name",
             "Node Profile",
+            "--codeowner",
+            "@2718labs/maintainers",
             "--target",
             str(target),
             "--year",
