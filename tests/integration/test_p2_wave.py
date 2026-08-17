@@ -267,7 +267,7 @@ def _assert_profile_specific_winners(target: Path, profile: str) -> None:
         package = cast(dict[str, object], package_raw)
         assert package["engines"] == {"node": ">=22.12.0 <23.0.0 || >=24.0.0 <25.0.0"}
         scripts = cast(dict[str, object], package["scripts"])
-        assert scripts["test"] == "vitest --configLoader runner --run"
+        assert scripts["test"] == "vitest --configLoader runner"
         assert (target / "pnpm-lock.yaml").read_bytes() == (
             profile_root / "pnpm-lock.yaml"
         ).read_bytes()
