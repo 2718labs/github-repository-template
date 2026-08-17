@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
 
-from template_tools.plans import OperationPlan
+from template_tools.plans import (
+    OperationPlan,
+    PlanError,
+    PublicTextError,
+    parse_plan,
+    validate_public_text,
+)
 
 _RECEIPT_KEYS = frozenset(
     {
@@ -31,17 +37,13 @@ _VERIFICATION_KEYS = frozenset(
 )
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-_TARGET = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})\Z"
-)
+_TARGET = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})\Z")
 _ACTOR = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.\[\]-]{0,63})\Z")
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 _OUTCOME_STATUSES = frozenset({"applied", "already_satisfied", "failed", "not_attempted"})
 _VERIFICATION_STATUSES = frozenset({"verified", "mismatch", "not_run"})
 _RECEIPT_STATUSES = frozenset({"succeeded", "partial", "failed"})
-_TOKEN = re.compile(r"(?i)(?:github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+|bearer\s+\S+)")
-_PRIVATE_PATH = re.compile(r"(?i)(?:[A-Z]:[\\/]|\\\\|/(?:home|users|private|var/folders)/)")
 _MAX_OPERATIONS = 512
 _MAX_RECEIPT_BYTES = 1_048_576
 
@@ -80,10 +82,10 @@ def _text(value: object, label: str, *, limit: int = 256) -> str:
 
 def _public_text(value: object, label: str, *, limit: int = 256) -> str:
     text = _text(value, label, limit=limit)
-    if _TOKEN.search(text):
-        raise ReceiptError(f"{label} contains sensitive token-shaped text")
-    if _PRIVATE_PATH.search(text):
-        raise ReceiptError(f"{label} contains a private path")
+    try:
+        validate_public_text(text)
+    except PublicTextError as error:
+        raise ReceiptError(f"{label} {error}") from None
     return text
 
 
@@ -112,6 +114,7 @@ def _error_code(value: object, label: str, *, required: bool) -> str | None:
         return None
     if not isinstance(value, str) or _ERROR_CODE.fullmatch(value) is None:
         raise ReceiptError(f"{label} must be a bounded stable error_code")
+    _public_text(value, label, limit=64)
     if not required:
         raise ReceiptError(f"{label} must be null for a successful result")
     return value
@@ -274,6 +277,14 @@ def build_receipt(
     verification: Mapping[str, object],
 ) -> OperationReceipt:
     """Build a truthful receipt without reading ambient time, actor, or credentials."""
+    if type(plan) is not OperationPlan:
+        raise ReceiptError("bound plan is invalid")
+    try:
+        canonical_plan = parse_plan(plan.to_bytes())
+    except (PlanError, AttributeError, TypeError, RecursionError):
+        raise ReceiptError("bound plan is invalid") from None
+    if canonical_plan != plan:
+        raise ReceiptError("bound plan is invalid")
     started, started_value = _timestamp(started_at, "started_at timestamp")
     finished, finished_value = _timestamp(finished_at, "finished_at timestamp")
     if finished_value <= started_value:
@@ -289,19 +300,19 @@ def build_receipt(
     normalized_operations = tuple(
         _outcome(value, index) for index, value in enumerate(operation_values)
     )
-    expected_identities = tuple((item.kind, item.resource) for item in plan.operations)
+    expected_identities = tuple((item.kind, item.resource) for item in canonical_plan.operations)
     actual_identities = tuple((item.kind, item.resource) for item in normalized_operations)
     if actual_identities != expected_identities:
         raise ReceiptError("operation result drift does not match the bound plan")
     final_verification = _verification(verification)
-    if final_verification.desired_state_sha256 != plan.desired_state_sha256:
+    if final_verification.desired_state_sha256 != canonical_plan.desired_state_sha256:
         raise ReceiptError("verification desired-state drift does not match the bound plan")
     status = _derived_status(normalized_operations, final_verification)
     return OperationReceipt(
         1,
-        plan.target,
-        plan.source_commit,
-        plan.plan_sha256,
+        canonical_plan.target,
+        canonical_plan.source_commit,
+        canonical_plan.plan_sha256,
         started,
         finished,
         canonical_actor,
@@ -368,10 +379,7 @@ def parse_receipt(data: object) -> OperationReceipt:
     operation_values = cast(list[object], raw_operations)
     if len(operation_values) > _MAX_OPERATIONS:
         raise ReceiptError("operations exceeds the operation limit")
-    operations = tuple(
-        _outcome(value, index)
-        for index, value in enumerate(operation_values)
-    )
+    operations = tuple(_outcome(value, index) for index, value in enumerate(operation_values))
     identities = [(item.kind.casefold(), item.resource.casefold()) for item in operations]
     if len(identities) != len(set(identities)):
         raise ReceiptError("receipt operations contain a case-insensitive duplicate")

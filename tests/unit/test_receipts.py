@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 from template_tools.plans import OperationPlan, build_plan
@@ -39,17 +40,13 @@ def outcomes(current: OperationPlan, *statuses: str) -> list[dict[str, object]]:
             "kind": item.kind,
             "resource": item.resource,
             "status": status,
-            "error_code": (
-                "REMOTE_REJECTED" if status in {"failed", "not_attempted"} else None
-            ),
+            "error_code": ("REMOTE_REJECTED" if status in {"failed", "not_attempted"} else None),
         }
         for item, status in zip(current.operations, chosen, strict=True)
     ]
 
 
-def verification(
-    current: OperationPlan, status: str = "verified"
-) -> dict[str, object]:
+def verification(current: OperationPlan, status: str = "verified") -> dict[str, object]:
     observed: str | None = current.desired_state_sha256
     error: str | None = None
     if status == "mismatch":
@@ -87,8 +84,7 @@ def receipt(
 
 def encode(payload: Mapping[str, object]) -> bytes:
     return (
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        + "\n"
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode("utf-8")
 
 
@@ -151,9 +147,7 @@ def test_partial_failure_no_progress_and_safe_rerun_statuses_are_truthful() -> N
         (STARTED, FINISHED, "github_pat_example-secret"),
     ),
 )
-def test_rejects_invalid_injected_time_and_actor(
-    started: str, finished: str, actor: str
-) -> None:
+def test_rejects_invalid_injected_time_and_actor(started: str, finished: str, actor: str) -> None:
     current = plan()
     with pytest.raises(ReceiptError):
         build_receipt(
@@ -236,3 +230,59 @@ def test_rejects_sensitive_and_unbounded_receipt_fields() -> None:
     ]
     with pytest.raises(ReceiptError, match="operation limit"):
         parse_receipt(encode(payload))
+
+
+@pytest.mark.parametrize(
+    ("location", "unsafe"),
+    (
+        ("outcome_resource", "labels?token=plain-secret"),
+        ("outcome_resource", "/tmp/private-receipt.json"),
+        ("outcome_resource", "/var/log/private-receipt.json"),
+        ("outcome_resource", "%2Ftmp%2Fprivate-receipt.json"),
+        ("outcome_error", "GITHUB_PAT_PLAIN_SECRET"),
+        ("verification_error", "GITHUB_PAT_PLAIN_SECRET"),
+    ),
+)
+def test_rejects_sensitive_text_across_receipt_positions(location: str, unsafe: str) -> None:
+    current = plan()
+    with pytest.raises(ReceiptError, match=r"sensitive|private path") as raised:
+        if location == "outcome_resource":
+            payload = receipt(current).to_payload()
+            payload_operations = payload["operations"]
+            assert isinstance(payload_operations, list)
+            payload_operations[0]["resource"] = unsafe
+            parse_receipt(encode(payload))
+        else:
+            results = outcomes(current, "failed")
+            final = verification(current, "not_run")
+            if location == "outcome_error":
+                results[0]["error_code"] = unsafe
+            else:
+                final["error_code"] = unsafe
+            receipt(current, results=results, final=final)
+
+    assert unsafe not in str(raised.value)
+
+
+def test_build_receipt_revalidates_every_public_operation_plan_field() -> None:
+    current = plan()
+    forged_operation = replace(current.operations[0], resource="labels?token=plain-secret")
+    forged_plans = (
+        replace(current, schema_version=99),
+        replace(current, target="/tmp/private-repository"),
+        replace(current, source_commit="not-a-commit"),
+        replace(current, plan_sha256="0" * 64),
+        replace(current, operations=(forged_operation,)),
+    )
+
+    for forged in forged_plans:
+        with pytest.raises(ReceiptError, match="bound plan is invalid") as raised:
+            build_receipt(
+                forged,
+                started_at=STARTED,
+                finished_at=FINISHED,
+                actor="github-actions[bot]",
+                operations=outcomes(forged),
+                verification=verification(forged),
+            )
+        assert "plain-secret" not in str(raised.value)

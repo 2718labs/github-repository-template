@@ -92,15 +92,11 @@ def test_plan_is_byte_stable_across_input_order_and_has_exact_hash_contract() ->
     assert first.desired_state_sha256 == (
         "5b78bbc9c217da8bfc0d4bc9ef26be85ee8c47ef5e48432f556d4ffa3a925e4f"
     )
-    assert first.plan_sha256 == (
-        "f74e8f4d9d0e6f4996053e2f064895c522c0c8cc86f8b7b492c373ee80d41852"
-    )
+    assert first.plan_sha256 == ("f74e8f4d9d0e6f4996053e2f064895c522c0c8cc86f8b7b492c373ee80d41852")
 
 
 def test_desired_state_digest_is_canonical_and_rejects_hostile_values() -> None:
-    assert desired_state_sha256({"b": 2, "a": "雪"}) == desired_state_sha256(
-        {"a": "雪", "b": 2}
-    )
+    assert desired_state_sha256({"b": 2, "a": "雪"}) == desired_state_sha256({"a": "雪", "b": 2})
     cyclic: list[object] = []
     cyclic.append(cyclic)
     deep: object = "leaf"
@@ -193,6 +189,60 @@ def test_rejects_unsafe_operation_fields(mutation: dict[str, object], message: s
         build_plan(TARGET, SOURCE_COMMIT, desired_state(), [candidate])
 
 
+@pytest.mark.parametrize(
+    ("mutation", "forbidden"),
+    (
+        (
+            {
+                "resource": "labels?token=plain-secret",
+                "path": f"/repos/{TARGET}/labels/query-secret",
+            },
+            "plain-secret",
+        ),
+        (
+            {
+                "resource": "%252e%252e%252fprivate",
+                "path": f"/repos/{TARGET}/labels/encoded-traversal",
+            },
+            "%252e%252e%252fprivate",
+        ),
+        (
+            {
+                "resource": "%252525252E%252525252E%252525252Fprivate",
+                "path": f"/repos/{TARGET}/labels/excessive-encoding",
+            },
+            "%252525252E%252525252E%252525252Fprivate",
+        ),
+        (
+            {"path": f"/repos/{TARGET}/labels/access_token%3Dplain-secret"},
+            "plain-secret",
+        ),
+        (
+            {"body": {"nested": [{"note": "authorization%3DBearer%20plain-secret"}]}},
+            "plain-secret",
+        ),
+        (
+            {"body": {"nested": {"path": "%2Ftmp%2Fprivate.txt"}}},
+            "%2Ftmp%2Fprivate.txt",
+        ),
+        (
+            {"body": {"nested": {"path": "/var/log/private.txt"}}},
+            "/var/log/private.txt",
+        ),
+    ),
+)
+def test_rejects_encoded_sensitive_private_and_traversal_operation_text(
+    mutation: dict[str, object], forbidden: str
+) -> None:
+    candidate = operation("type:bug")
+    candidate.update(mutation)
+
+    with pytest.raises(PlanError, match=r"sensitive|private path|traversal|encoding") as raised:
+        build_plan(TARGET, SOURCE_COMMIT, desired_state(), [candidate])
+
+    assert forbidden not in str(raised.value)
+
+
 def test_parse_requires_strict_canonical_utf8_and_exact_schema() -> None:
     plan = build_plan(TARGET, SOURCE_COMMIT, desired_state(), [operation("type:bug")])
     payload = plan.to_payload()
@@ -225,14 +275,17 @@ def test_apply_validation_rejects_all_binding_and_precondition_drift() -> None:
     )
     expected = {"type:bug": current}
 
-    assert validate_plan_for_apply(
-        plan,
-        expected_plan_sha256=plan.plan_sha256,
-        target=TARGET,
-        source_commit=SOURCE_COMMIT,
-        desired_state=desired_state(),
-        observed_before=expected,
-    ) == plan.operations
+    assert (
+        validate_plan_for_apply(
+            plan,
+            expected_plan_sha256=plan.plan_sha256,
+            target=TARGET,
+            source_commit=SOURCE_COMMIT,
+            desired_state=desired_state(),
+            observed_before=expected,
+        )
+        == plan.operations
+    )
 
     variants: tuple[dict[str, object], ...] = (
         {"expected_plan_sha256": "0" * 64},
@@ -263,14 +316,12 @@ def test_body_tampering_fails_even_when_attacker_rewrites_the_embedded_hash() ->
     unhashed = {key: value for key, value in payload.items() if key != "plan_sha256"}
     payload["plan_sha256"] = hashlib.sha256(
         (
-            json.dumps(unhashed, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            + "\n"
+            json.dumps(unhashed, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
         ).encode("utf-8")
     ).hexdigest()
     tampered = parse_plan(
         (
-            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            + "\n"
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
         ).encode("utf-8")
     )
 

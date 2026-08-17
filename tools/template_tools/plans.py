@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import cast
+from urllib.parse import unquote
 
 _PLAN_KEYS = frozenset(
     {
@@ -21,17 +22,20 @@ _PLAN_KEYS = frozenset(
         "plan_sha256",
     }
 )
-_OPERATION_KEYS = frozenset(
-    {"kind", "resource", "method", "path", "before_sha256", "body"}
-)
+_OPERATION_KEYS = frozenset({"kind", "resource", "method", "path", "before_sha256", "body"})
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-_TARGET = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})\Z"
-)
+_TARGET = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})\Z")
 _KIND = re.compile(r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+\Z")
 _TOKEN = re.compile(r"(?i)(?:github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+|bearer\s+\S+)")
-_PRIVATE_PATH = re.compile(r"(?i)(?:[A-Z]:[\\/]|\\\\|/(?:home|users|private|var/folders)/)")
+_SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?i)(?:^|[/?&#;,(\s])"
+    r"(?:authorization|proxy[-_]?authorization|token|access[-_]?token|api[-_]?key|"
+    r"password|secret|client[-_]?secret|private[-_]?key|credential|cookie|set[-_]?cookie)"
+    r"\s*(?:=|:)\s*\S+"
+)
+_PRIVATE_PATH = re.compile(r"""(?i)(?:[A-Z]:[\\/]|\\\\|(?:\A|[\s"'=,(])/(?!/))""")
+_TRAVERSAL = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|\Z)")
 _SENSITIVE_KEYS = frozenset(
     {
         "authorization",
@@ -65,6 +69,10 @@ class PlanError(ValueError):
         super().__init__(f"PLAN_INVALID: {message}")
 
 
+class PublicTextError(ValueError):
+    """Non-leaking reason returned by the shared public-text boundary."""
+
+
 class _DuplicateKeyError(ValueError):
     pass
 
@@ -94,11 +102,66 @@ def _strict_text(value: object, label: str, *, limit: int = _MAX_STRING) -> str:
     return value
 
 
-def _reject_sensitive_text(value: str, label: str) -> None:
-    if _TOKEN.search(value):
-        raise PlanError(f"{label} contains sensitive token-shaped text")
-    if _PRIVATE_PATH.search(value):
-        raise PlanError(f"{label} contains a private path")
+def validate_public_text(
+    value: str,
+    *,
+    sensitive_key: bool = False,
+    allow_repository_path: bool = False,
+) -> None:
+    """Reject secrets, private paths, and traversal before public serialization."""
+    candidates = [value]
+    decoded = value
+    for _ in range(4):
+        try:
+            next_value = unquote(decoded, encoding="utf-8", errors="strict")
+        except UnicodeDecodeError:
+            raise PublicTextError("contains non-canonical percent encoding") from None
+        if next_value == decoded:
+            break
+        candidates.append(next_value)
+        decoded = next_value
+    else:
+        try:
+            still_decoded = unquote(decoded, encoding="utf-8", errors="strict")
+        except UnicodeDecodeError:
+            raise PublicTextError("contains non-canonical percent encoding") from None
+        if still_decoded != decoded:
+            raise PublicTextError("contains excessive percent encoding")
+    for candidate in candidates:
+        if _TOKEN.search(candidate) or _SENSITIVE_ASSIGNMENT.search(candidate):
+            raise PublicTextError("contains sensitive material")
+        private_path = _PRIVATE_PATH.search(candidate)
+        if private_path is not None:
+            allowed_path = (
+                allow_repository_path
+                and private_path.start() == 0
+                and candidate.startswith("/repos/")
+            )
+            if not allowed_path:
+                raise PublicTextError("contains a private path")
+        if _TRAVERSAL.search(candidate):
+            raise PublicTextError("contains traversal")
+        if sensitive_key:
+            normalized_key = re.sub(r"[^a-z0-9]+", "_", candidate.casefold()).strip("_")
+            if normalized_key in _SENSITIVE_KEYS:
+                raise PublicTextError("contains a sensitive key")
+
+
+def _reject_sensitive_text(
+    value: str,
+    label: str,
+    *,
+    sensitive_key: bool = False,
+    allow_repository_path: bool = False,
+) -> None:
+    try:
+        validate_public_text(
+            value,
+            sensitive_key=sensitive_key,
+            allow_repository_path=allow_repository_path,
+        )
+    except PublicTextError as error:
+        raise PlanError(f"{label} {error}") from None
 
 
 def _hex(value: object, length: int, label: str) -> str:
@@ -224,17 +287,12 @@ def _reject_sensitive_body(value: object) -> None:
         if isinstance(item, dict):
             mapping = cast(dict[str, object], item)
             for key, child in mapping.items():
-                normalized_key = re.sub(r"[^a-z0-9]+", "_", key.casefold()).strip("_")
-                if normalized_key in _SENSITIVE_KEYS:
-                    raise PlanError("operation body contains a sensitive key")
+                _reject_sensitive_text(key, "operation body", sensitive_key=True)
                 pending.append(child)
         elif isinstance(item, list):
             pending.extend(cast(list[object], item))
         elif isinstance(item, str):
-            if _TOKEN.search(item):
-                raise PlanError("operation body contains sensitive token-shaped text")
-            if _PRIVATE_PATH.search(item):
-                raise PlanError("operation body contains a private path")
+            _reject_sensitive_text(item, "operation body")
 
 
 @dataclass(frozen=True)
@@ -320,11 +378,12 @@ def _operation(value: object, target: str, index: int) -> Operation:
         raise PlanError(f"operations[{index}].path must not contain a query or fragment")
     if not path.startswith(f"/repos/{target}/"):
         raise PlanError(f"operations[{index}].path does not match the exact target")
-    if re.search(r"%(?![0-9A-F]{2})", path) is not None or re.search(
-        r"%(?:0[0-9A-F]|1[0-9A-F]|23|2E|2F|3F|5C|7F)", path
-    ) is not None:
+    if (
+        re.search(r"%(?![0-9A-F]{2})", path) is not None
+        or re.search(r"%(?:0[0-9A-F]|1[0-9A-F]|23|2E|2F|3F|5C|7F)", path) is not None
+    ):
         raise PlanError(f"operations[{index}].path has non-canonical percent encoding")
-    _reject_sensitive_text(path, f"operations[{index}].path")
+    _reject_sensitive_text(path, f"operations[{index}].path", allow_repository_path=True)
     if "\\" in path or "//" in path or any(part in {".", ".."} for part in path.split("/")):
         raise PlanError(f"operations[{index}].path is not canonical")
     before = raw["before_sha256"]
