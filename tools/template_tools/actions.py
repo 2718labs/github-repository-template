@@ -449,10 +449,7 @@ def build_plan(
         if (
             previous is not None
             and previous.tag == validated.tag
-            and (
-                previous.commit != validated.commit
-                or previous.tag_object != validated.tag_object
-            )
+            and (previous.commit != validated.commit or previous.tag_object != validated.tag_object)
         ):
             moved_tags.append(repository)
         actions[repository] = {
@@ -562,8 +559,7 @@ def validate_plan(payload: Mapping[str, object]) -> Mapping[str, ActionResolutio
             previous_tag == resolution.tag
             and previous_commit is not None
             and (
-                previous_commit != resolution.commit
-                or previous_tag_object != resolution.tag_object
+                previous_commit != resolution.commit or previous_tag_object != resolution.tag_object
             )
         ):
             expected_moved.append(repository)
