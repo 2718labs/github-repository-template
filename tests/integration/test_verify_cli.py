@@ -91,6 +91,8 @@ def _generate(tmp_path: Path, *, name: str = "Verified Project") -> Path:
             str(target),
             "--year",
             "2026",
+            "--codeowner",
+            "@2718labs/maintainers",
             "--no-default-packs",
             "--json",
         ],

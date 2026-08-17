@@ -243,6 +243,8 @@ def _arguments(target: Path, *extra: str, name: str = "project name") -> list[st
         str(target),
         "--year",
         "2026",
+        "--codeowner",
+        "@2718labs/maintainers",
         *extra,
     ]
 
