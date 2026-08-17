@@ -141,7 +141,7 @@ def test_node_profile_renders_a_locked_esm_library(tmp_path: Path) -> None:
     blueprint_package = json.loads(
         ROOT.joinpath("blueprint", "profiles", "node", "package.json").read_text(encoding="utf-8")
     )
-    assert blueprint_package["scripts"]["test"] == "vitest --configLoader runner --run"
+    assert blueprint_package["scripts"]["test"] == "vitest --configLoader runner"
     assert_vite_node_engine(ROOT / "blueprint" / "profiles" / "node" / "pnpm-lock.yaml")
     assert blueprint_package["engines"] == {"node": NODE_ENGINE}
 
@@ -178,7 +178,7 @@ def test_node_profile_renders_a_locked_esm_library(tmp_path: Path) -> None:
     assert package["scripts"] == {
         "build": "tsc -p tsconfig.json",
         "lint": "eslint src tests",
-        "test": "vitest --configLoader runner --run",
+        "test": "vitest --configLoader runner",
         "typecheck": "tsc --noEmit",
     }
     assert package["devDependencies"] == {
