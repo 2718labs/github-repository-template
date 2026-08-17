@@ -452,6 +452,42 @@ def test_rendered_metadata_tokens_package_and_profile_tests(
     assert not list(rendered_astrbot.rglob("*.zip"))
 
 
+def test_rendered_public_package_preserves_the_python_profile_api(
+    rendered_astrbot: Path,
+) -> None:
+    commands = {
+        "public API": [
+            sys.executable,
+            "-c",
+            (
+                "from astrbot_plugin_sample import __version__, hello; "
+                "assert __version__ == '0.1.0'; "
+                "assert hello() == 'Hello from astrbot_plugin_sample!'"
+            ),
+        ],
+        "pyright": [sys.executable, "-m", "pyright"],
+        "pytest": [sys.executable, "-m", "pytest", "-q"],
+    }
+    results = {
+        name: subprocess.run(
+            command,
+            cwd=rendered_astrbot,
+            env=_environment(),
+            check=False,
+            capture_output=True,
+            text=True,
+            shell=False,
+        )
+        for name, command in commands.items()
+    }
+    failures = [
+        f"{name} exited {result.returncode}\n{result.stdout}{result.stderr}"
+        for name, result in results.items()
+        if result.returncode != 0
+    ]
+    assert not failures, "\n".join(failures)
+
+
 def test_hyphenated_repository_renders_importable_metadata_name(
     tmp_path: Path, committed_source: Path
 ) -> None:
