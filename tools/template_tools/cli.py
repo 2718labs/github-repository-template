@@ -219,13 +219,30 @@ def _git_environment() -> dict[str, str]:
     return environment
 
 
+def _git_safe_directory(repository_root: Path) -> str:
+    try:
+        raw_path = os.fspath(repository_root)
+    except TypeError:
+        raise StateError("template source repository path is invalid") from None
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw_path):
+        raise StateError("template source repository path is invalid")
+    try:
+        safe_directory = repository_root.resolve(strict=True).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        raise StateError("template source repository path is invalid") from None
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in safe_directory):
+        raise StateError("template source repository path is invalid")
+    return safe_directory
+
+
 def _git(repository_root: Path, *arguments: str) -> bytes:
+    safe_directory = _git_safe_directory(repository_root)
     try:
         result = subprocess.run(
             [
                 "git",
                 "-c",
-                f"safe.directory={repository_root}",
+                f"safe.directory={safe_directory}",
                 "-c",
                 "color.ui=false",
                 "-c",
@@ -456,14 +473,10 @@ def _git_blob_oid(payload: bytes) -> str:
     return digest.hexdigest()
 
 
-def _capture_source_authority(
-    repository_root: Path, action_lock: Path
-) -> _SourceAuthoritySnapshot:
+def _capture_source_authority(repository_root: Path, action_lock: Path) -> _SourceAuthoritySnapshot:
     _verify_local_git_repository(repository_root)
     commit = _head_commit(repository_root)
-    exact, directories, exact_paths, directory_paths = _authority_spec(
-        repository_root, action_lock
-    )
+    exact, directories, exact_paths, directory_paths = _authority_spec(repository_root, action_lock)
     head = _head_authority(repository_root, commit, exact, directories)
     index = _index_authority(repository_root, exact, directories)
     working = _working_authority(repository_root, exact_paths, directory_paths)
@@ -603,9 +616,7 @@ def generator_main(argv: Sequence[str] | None = None) -> int:
         raise
     try:
         safe_target = _safe_initial_target(repository_root, arguments.target)
-        source_authority = _capture_source_authority(
-            repository_root, initial_manifest.action_lock
-        )
+        source_authority = _capture_source_authority(repository_root, initial_manifest.action_lock)
         manifest = load_manifest(
             repository_root / "template.yaml",
             authority=source_authority,

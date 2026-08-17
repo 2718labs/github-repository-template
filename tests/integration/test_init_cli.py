@@ -204,6 +204,46 @@ def _head(repository: Path) -> str:
     return _git(repository, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows safe.directory syntax regression")
+def test_git_normalizes_only_the_safe_directory_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = tmp_path / "source authority"
+    repository.mkdir()
+    invocations: list[tuple[list[str], dict[str, object]]] = []
+
+    def capture_run(arguments: list[str], **options: object) -> subprocess.CompletedProcess[bytes]:
+        invocations.append((arguments, options))
+        return subprocess.CompletedProcess(arguments, 0, stdout=b"ok\n", stderr=b"")
+
+    monkeypatch.setattr(cli_module.subprocess, "run", capture_run)
+    git_command = cli_module.__dict__["_git"]
+
+    assert git_command(repository, "status", "--porcelain") == b"ok\n"
+
+    assert len(invocations) == 1
+    command, options = invocations[0]
+    assert command[2] == f"safe.directory={repository.resolve().as_posix()}"
+    assert command[command.index("-C") + 1] == str(repository)
+    assert options["shell"] is False
+
+
+@pytest.mark.parametrize("control", ("\x00", "\r", "\n", "\x1f", "\x7f"))
+def test_git_rejects_control_character_in_safe_directory_before_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: str
+) -> None:
+    repository = Path(f"{tmp_path}{os.sep}authority{control}safe.directory=*")
+
+    def capture_run(arguments: list[str], **options: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(arguments, 0, stdout=b"ok\n", stderr=b"")
+
+    monkeypatch.setattr(cli_module.subprocess, "run", capture_run)
+    git_command = cli_module.__dict__["_git"]
+
+    with pytest.raises(cli_module.StateError, match="repository path is invalid"):
+        git_command(repository, "status", "--porcelain")
+
+
 def _tamper_render_output(source: Path) -> None:
     original = source.read_text(encoding="utf-8")
     needle = 'b"__2718LAB_REPOSITORY_NAME__": request.repository_name,'
