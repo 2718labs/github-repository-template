@@ -243,6 +243,52 @@ def test_rejects_encoded_sensitive_private_and_traversal_operation_text(
     assert forbidden not in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("location", "unsafe"),
+    (
+        ("resource", "//home/private/review.txt"),
+        ("resource", "//private-host/private-share/review.txt"),
+        ("resource", "%2F%2Fhome%2Fprivate%2Freview.txt"),
+        ("resource", "%252F%252Fprivate-host%252Fprivate-share%252Freview.txt"),
+        ("body", "//home/private/review.txt"),
+        ("body", "//private-host/private-share/review.txt"),
+        ("body", "%2F%2Fhome%2Fprivate%2Freview.txt"),
+        ("body", "%252F%252Fprivate-host%252Fprivate-share%252Freview.txt"),
+    ),
+)
+def test_rejects_double_slash_private_paths_before_plan_serialization(
+    location: str, unsafe: str
+) -> None:
+    candidate = operation("type:bug")
+    if location == "resource":
+        candidate.update(
+            {
+                "resource": unsafe,
+                "path": f"/repos/{TARGET}/labels/safe-review-label",
+            }
+        )
+    else:
+        candidate["body"] = {"nested": [{"path": unsafe}]}
+    published: list[bytes] = []
+
+    with pytest.raises(PlanError, match="private path") as raised:
+        built = build_plan(TARGET, SOURCE_COMMIT, desired_state(), [candidate])
+        published.append(built.to_bytes())
+
+    assert published == []
+    assert unsafe not in str(raised.value)
+
+
+def test_public_repository_api_path_still_round_trips() -> None:
+    candidate = operation("issue:17", kind="issue.update")
+    candidate["path"] = f"/repos/{TARGET}/issues/17"
+
+    built = build_plan(TARGET, SOURCE_COMMIT, desired_state(), [candidate])
+
+    assert built.operations[0].path == f"/repos/{TARGET}/issues/17"
+    assert parse_plan(built.to_bytes()) == built
+
+
 def test_parse_requires_strict_canonical_utf8_and_exact_schema() -> None:
     plan = build_plan(TARGET, SOURCE_COMMIT, desired_state(), [operation("type:bug")])
     payload = plan.to_payload()

@@ -264,6 +264,59 @@ def test_rejects_sensitive_text_across_receipt_positions(location: str, unsafe: 
     assert unsafe not in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    "unsafe",
+    (
+        "//home/private/review.txt",
+        "//private-host/private-share/review.txt",
+        "%2F%2Fhome%2Fprivate%2Freview.txt",
+        "%252F%252Fprivate-host%252Fprivate-share%252Freview.txt",
+    ),
+)
+def test_parse_receipt_rejects_double_slash_private_outcome_resource(
+    unsafe: str,
+) -> None:
+    current = plan()
+    payload = receipt(current).to_payload()
+    payload_operations = payload["operations"]
+    assert isinstance(payload_operations, list)
+    payload_operations[0]["resource"] = unsafe
+    accepted: list[object] = []
+
+    with pytest.raises(ReceiptError, match="private path") as raised:
+        accepted.append(parse_receipt(encode(payload)))
+
+    assert accepted == []
+    assert unsafe not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("location", "unsafe"),
+    (
+        ("outcome", "//HOME/PRIVATE/REVIEW"),
+        ("outcome", "%2F%2FHOME%2FPRIVATE%2FREVIEW"),
+        ("verification", "//HOME/PRIVATE/REVIEW"),
+        ("verification", "%2F%2FHOME%2FPRIVATE%2FREVIEW"),
+    ),
+)
+def test_double_slash_error_codes_remain_typed_and_non_leaking(location: str, unsafe: str) -> None:
+    current = plan()
+    results = outcomes(current, "failed")
+    final = verification(current, "not_run")
+    if location == "outcome":
+        results[0]["error_code"] = unsafe
+    else:
+        final["error_code"] = unsafe
+    published: list[bytes] = []
+
+    with pytest.raises(ReceiptError, match="bounded stable error_code") as raised:
+        built = receipt(current, results=results, final=final)
+        published.append(built.to_bytes())
+
+    assert published == []
+    assert unsafe not in str(raised.value)
+
+
 def test_build_receipt_revalidates_every_public_operation_plan_field() -> None:
     current = plan()
     forged_operation = replace(current.operations[0], resource="labels?token=plain-secret")

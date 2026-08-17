@@ -36,6 +36,7 @@ _SENSITIVE_ASSIGNMENT = re.compile(
 )
 _PRIVATE_PATH = re.compile(r"""(?i)(?:[A-Z]:[\\/]|\\\\|(?:\A|[\s"'=,(])/(?!/))""")
 _TRAVERSAL = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|\Z)")
+_DOUBLE_SLASH_BOUNDARIES = frozenset("\"'=,(")
 _SENSITIVE_KEYS = frozenset(
     {
         "authorization",
@@ -130,6 +131,14 @@ def validate_public_text(
     for candidate in candidates:
         if _TOKEN.search(candidate) or _SENSITIVE_ASSIGNMENT.search(candidate):
             raise PublicTextError("contains sensitive material")
+        search_from = 0
+        while (double_slash := candidate.find("//", search_from)) >= 0:
+            if double_slash == 0:
+                raise PublicTextError("contains a private path")
+            preceding = candidate[double_slash - 1]
+            if preceding.isspace() or preceding in _DOUBLE_SLASH_BOUNDARIES:
+                raise PublicTextError("contains a private path")
+            search_from = double_slash + 2
         private_path = _PRIVATE_PATH.search(candidate)
         if private_path is not None:
             allowed_path = (
